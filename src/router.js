@@ -81,6 +81,13 @@ const routes = [
         meta: { requiresAuth: true },
     },
     {
+        path: '/watch/anime/:episodeId',
+        name: 'AnimeWatch',
+        component: () => import('./views/AnimeWatch.vue'),
+        props: true,
+        meta: { requiresAuth: true },
+    },
+    {
         path: '/read/:id/:chapter',
         name: 'Read',
         component: () => import('./views/Read.vue'),

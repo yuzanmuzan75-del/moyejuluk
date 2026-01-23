@@ -82,18 +82,19 @@ const error = ref('');
 const hasSearched = ref(false);
 
 const getItemId = (item) => {
-  return item.id || item.bookId || item.urlId || item.manga_id || item.slug || Math.random();
+  return item.id || item.bookId || item.urlId || item.manga_id || item.animeId || item.slug || Math.random();
 };
 
 const getItemLink = (item) => {
-  const id = item.id || item.bookId || item.urlId || item.manga_id || item.slug;
   switch (activeTab.value) {
     case 'drama':
-      return `/drama/dramabox/${encodeURIComponent(id)}`;
+      const dramaId = item.id || item.bookId || item.urlId || item.slug;
+      return `/drama/dramabox/${encodeURIComponent(dramaId)}`;
     case 'anime':
-      return `/anime/${encodeURIComponent(id)}`;
+      return `/anime/${encodeURIComponent(item.animeId)}`;
     case 'komik':
-      return `/komik/${encodeURIComponent(id)}`;
+      const komikId = item.manga_id || item.id || item.slug;
+      return `/komik/${encodeURIComponent(komikId)}`;
     default:
       return '/';
   }
@@ -121,7 +122,14 @@ const doSearch = async () => {
         break;
     }
     // Handle different API response structures
-    const data = res?.data?.list || res?.data || res?.list || res || [];
+    let data;
+    if (activeTab.value === 'anime') {
+      data = res?.data?.animeList || res?.data || [];
+    } else if (activeTab.value === 'drama') {
+      data = res?.data?.list || res?.data || res?.list || res || [];
+    } else {
+      data = res?.data || res || [];
+    }
     results.value = Array.isArray(data) ? data : [];
     console.log('Search results:', results.value);
   } catch (e) {

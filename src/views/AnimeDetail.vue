@@ -13,53 +13,51 @@
     <ErrorState v-else-if="error" :message="error" @retry="loadData" />
     
     <template v-else-if="data">
+      <!-- Hero -->
       <div class="detail-hero">
-        <img 
-          v-if="data.cover || data.poster" 
-          :src="data.cover || data.poster" 
-          :alt="data.judul || data.title"
-          class="hero-poster"
-        />
+        <div class="hero-poster-wrap">
+          <img :src="data.poster" :alt="data.title" class="hero-poster" />
+        </div>
         <div class="hero-info">
-          <h2 class="hero-title">{{ data.judul || data.title }}</h2>
-          <p v-if="data.status" class="hero-badge">{{ data.status }}</p>
-          <p v-if="data.type" class="hero-meta">{{ data.type }}</p>
-          <p v-if="data.rating" class="hero-meta"><svg class="meta-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg> {{ data.rating }}</p>
+          <h2 class="hero-title">{{ data.title }}</h2>
+          <p v-if="data.episodes" class="hero-meta">{{ data.episodes }} Episode</p>
+          <div v-if="data.genreList?.length" class="hero-tags">
+            <span v-for="genre in data.genreList.slice(0, 3)" :key="genre.genreId" class="tag">
+              {{ genre.title }}
+            </span>
+          </div>
+          <p v-if="data.score" class="hero-score">⭐ {{ data.score }}</p>
         </div>
       </div>
 
-      <section class="detail-section" v-if="data.sinopsis || data.synopsis">
+      <!-- Synopsis -->
+      <section class="detail-section" v-if="data.synopsis?.paragraphs?.length">
         <h3>Sinopsis</h3>
-        <p class="synopsis">{{ data.sinopsis || data.synopsis }}</p>
+        <p class="synopsis">{{ data.synopsis.paragraphs.join(' ') }}</p>
       </section>
 
-      <section class="detail-section" v-if="data.genre">
-        <h3>Genre</h3>
-        <div class="genre-list">
-          <span v-for="(genre, idx) in genreList" :key="idx" class="genre-tag">
-            {{ genre }}
-          </span>
-        </div>
-      </section>
-
-      <section class="detail-section" v-if="episodes.length > 0">
-        <h3>Episode ({{ episodes.length }})</h3>
-        <div class="episode-list">
+      <!-- Episodes Grid -->
+      <section class="detail-section episode-section" v-if="data.episodeList?.length">
+        <h3>Pilih Episode ({{ data.episodeList.length }})</h3>
+        <div class="episode-grid">
           <router-link
-            v-for="ep in episodes"
-            :key="ep.url || ep.id"
-            :to="`/watch/anime/${id}/${encodeURIComponent(ep.url)}`"
-            class="episode-item"
+            v-for="ep in sortedEpisodes"
+            :key="ep.episodeId"
+            :to="`/watch/anime/${ep.episodeId}`"
+            class="episode-btn"
           >
-            <span class="ep-num">{{ ep.ch }}</span>
-            <span class="ep-title">Episode {{ ep.ch }}</span>
+            {{ ep.eps }}
           </router-link>
         </div>
       </section>
 
-      <div class="action-bar" v-if="episodes.length > 0">
+      <!-- Spacer for action bar -->
+      <div class="action-spacer"></div>
+
+      <!-- Play Button -->
+      <div class="action-bar" v-if="data.episodeList?.length">
         <router-link 
-          :to="`/watch/anime/${id}/${encodeURIComponent(episodes[0].url)}`" 
+          :to="`/watch/anime/${sortedEpisodes[0]?.episodeId}`" 
           class="play-btn"
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
@@ -84,20 +82,13 @@ const route = useRoute();
 const id = props.id || route.params.id;
 
 const data = ref(null);
-const episodes = ref([]);
 const loading = ref(true);
 const error = ref('');
 
-// Handle genre as string or array
-const genreList = computed(() => {
-  if (!data.value?.genre) return [];
-  if (typeof data.value.genre === 'string') {
-    return data.value.genre.split(', ');
-  }
-  if (Array.isArray(data.value.genre)) {
-    return data.value.genre;
-  }
-  return [];
+// Sort episodes by episode number (ascending)
+const sortedEpisodes = computed(() => {
+  if (!data.value?.episodeList) return [];
+  return [...data.value.episodeList].sort((a, b) => a.eps - b.eps);
 });
 
 const loadData = async () => {
@@ -106,16 +97,7 @@ const loadData = async () => {
 
   try {
     const res = await anime.detail(id);
-    // Sansekai API returns array, first item has anime info
-    const items = res.data || res || [];
-    if (Array.isArray(items) && items.length > 0) {
-      data.value = items[0];
-      // Extract episodes from each item's chapter field
-      episodes.value = items.map(item => item.chapter).filter(ch => ch && ch.url);
-    } else {
-      data.value = items;
-      episodes.value = items.episodes || items.episodeList || [];
-    }
+    data.value = res?.data || res;
   } catch (e) {
     error.value = 'Gagal memuat detail anime.';
     console.error(e);
@@ -156,12 +138,17 @@ onMounted(loadData);
   padding: var(--space-md);
 }
 
+.hero-poster-wrap {
+  width: 130px;
+  flex-shrink: 0;
+}
+
 .hero-poster {
-  width: 120px;
+  width: 130px;
   aspect-ratio: 2/3;
   object-fit: cover;
   border-radius: var(--radius-md);
-  flex-shrink: 0;
+  background: var(--bg-card);
 }
 
 .hero-info {
@@ -177,19 +164,28 @@ onMounted(loadData);
   line-height: 1.3;
 }
 
-.hero-badge {
-  display: inline-block;
-  background: var(--accent);
-  color: white;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: var(--font-size-xs);
-  font-weight: 500;
-  width: fit-content;
-}
-
 .hero-meta {
   font-size: var(--font-size-sm);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.hero-score {
+  font-size: var(--font-size-sm);
+  color: #fbbf24;
+}
+
+.hero-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.tag {
+  font-size: 11px;
+  padding: 4px 8px;
+  background: var(--bg-card);
+  border-radius: var(--radius-sm);
   color: var(--text-secondary);
 }
 
@@ -209,55 +205,37 @@ onMounted(loadData);
   line-height: 1.6;
 }
 
-.genre-list {
-  display: flex;
-  flex-wrap: wrap;
+.episode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(50px, 1fr));
   gap: var(--space-sm);
 }
 
-.genre-tag {
-  background: var(--bg-card);
-  padding: var(--space-xs) var(--space-sm);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+.episode-section {
+  padding-bottom: var(--space-md);
 }
 
-.episode-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-sm);
-  max-height: 300px;
-  overflow-y: auto;
+.action-spacer {
+  height: 80px;
 }
 
-.episode-item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-md);
-  padding: var(--space-md);
-  background: var(--bg-card);
-  border-radius: var(--radius-md);
-  text-decoration: none;
-}
-
-.ep-num {
-  width: 40px;
-  height: 40px;
+.episode-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent-soft);
-  color: var(--accent);
+  padding: var(--space-sm);
+  background: var(--bg-card);
   border-radius: var(--radius-sm);
-  font-weight: 600;
+  color: var(--text-primary);
   font-size: var(--font-size-sm);
-  flex-shrink: 0;
+  font-weight: 500;
+  text-decoration: none;
+  transition: all var(--transition-fast);
 }
 
-.ep-title {
-  font-size: var(--font-size-sm);
-  color: var(--text-primary);
+.episode-btn:hover {
+  background: var(--accent);
+  color: white;
 }
 
 .action-bar {

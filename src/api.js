@@ -98,15 +98,23 @@ export const meloshort = {
     play: (id, ep) => fetchAPI(`${DRAMABOS_BASE}/meloshort/api/play/${id}/${ep}`),
 };
 
-// ============== ANIME API (Sansekai) ==============
+// ============== ANIME API (Sanka Vollerei - Otakudesu) ==============
+
+const SANKA_BASE = 'https://www.sankavollerei.com';
 
 export const anime = {
-    latest: () => fetchAPI(`${SANSEKAI_BASE}/anime/latest`),
-    recommended: (page = 1) => fetchAPI(`${SANSEKAI_BASE}/anime/recommended?page=${page}`),
-    search: (query) => fetchAPI(`${SANSEKAI_BASE}/anime/search?query=${encodeURIComponent(query)}`),
-    detail: (urlId) => fetchAPI(`${SANSEKAI_BASE}/anime/detail?urlId=${encodeURIComponent(urlId)}`),
-    movie: () => fetchAPI(`${SANSEKAI_BASE}/anime/movie`),
-    getVideo: (chapterUrlId, reso = '480p') => fetchAPI(`${SANSEKAI_BASE}/anime/getvideo?chapterUrlId=${encodeURIComponent(chapterUrlId)}&reso=${reso}`),
+    home: () => fetchAPI(`${SANKA_BASE}/anime/home`),
+    schedule: () => fetchAPI(`${SANKA_BASE}/anime/schedule`),
+    ongoing: (page = 1) => fetchAPI(`${SANKA_BASE}/anime/ongoing-anime?page=${page}`),
+    complete: (page = 1) => fetchAPI(`${SANKA_BASE}/anime/complete-anime?page=${page}`),
+    detail: (slug) => fetchAPI(`${SANKA_BASE}/anime/anime/${encodeURIComponent(slug)}`),
+    episode: (slug) => fetchAPI(`${SANKA_BASE}/anime/episode/${encodeURIComponent(slug)}`),
+    search: (keyword) => fetchAPI(`${SANKA_BASE}/anime/search/${encodeURIComponent(keyword)}`),
+    server: (serverId) => fetchAPI(`${SANKA_BASE}/anime/server/${encodeURIComponent(serverId)}`),
+    genre: () => fetchAPI(`${SANKA_BASE}/anime/genre`),
+    genreList: (slug, page = 1) => fetchAPI(`${SANKA_BASE}/anime/genre/${encodeURIComponent(slug)}?page=${page}`),
+    batch: (slug) => fetchAPI(`${SANKA_BASE}/anime/batch/${encodeURIComponent(slug)}`),
+    unlimited: () => fetchAPI(`${SANKA_BASE}/anime/unlimited`),
 };
 
 // ============== KOMIK API (Sansekai) ==============
