@@ -31,6 +31,55 @@ async function httpJson(url, opts) {
     return JSON.parse(text);
 }
 
+// v1.5: fetch a cover image as a blob URL, with a custom Referer header.
+// Needed because anichin.moe hotlink-protects its images: direct <img>
+// requests (no Referer, or Referer = https://localhost/ from the
+// Capacitor WebView) get Cloudflare HTTP 403, while the same URL with
+// `Referer: https://anichin.moe/` returns HTTP 200 (verified 2026-12-08
+// via curl: 403 without Referer, 200 with it). A plain <img> tag cannot
+// set Referer, so we fetch the bytes natively (CapacitorHttp CAN set
+// Referer) and hand the <img> a blob: URL instead. Results are cached
+// per image URL for the session. Throws on failure — callers fall back
+// to a direct <img> load, then to the placeholder.
+const coverBlobCache = new Map();
+function b64ToBlob(b64, type) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: type || 'image/jpeg' });
+}
+export async function fetchCoverBlob(url, referer) {
+    if (!url) throw new Error('URL cover kosong');
+    const key = url + '|' + (referer || '');
+    if (coverBlobCache.has(key)) return coverBlobCache.get(key);
+    const headers = { 'User-Agent': UA_ANDROID, 'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' };
+    if (referer) headers.Referer = referer;
+    let blob = null;
+    try {
+        const res = await CapacitorHttp.request({
+            url, method: 'GET', headers,
+            responseType: 'arraybuffer', connectTimeout: 15000, readTimeout: 20000,
+        });
+        if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+        const d = res.data;
+        const type = (res.headers && (res.headers['Content-Type'] || res.headers['content-type'])) || 'image/jpeg';
+        if (typeof d === 'string') blob = b64ToBlob(d, type); // native: base64
+        else if (d instanceof ArrayBuffer) blob = new Blob([d], { type });
+        else if (d instanceof Blob) blob = d;
+        else if (d && d.byteLength !== undefined) blob = new Blob([d], { type });
+        if (!blob) throw new Error('format gambar tidak dikenal');
+    } catch (e) {
+        // Web fallback: plain fetch (browser sets its own Referer; may 403
+        // on hotlink-protected hosts, caller then falls back to <img>).
+        const r = await fetch(url);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        blob = await r.blob();
+    }
+    const blobUrl = URL.createObjectURL(blob);
+    coverBlobCache.set(key, blobUrl);
+    return blobUrl;
+}
+
 // Simple cache (5 min) for list/home calls
 const cache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
@@ -1042,6 +1091,25 @@ export const oploverz = {
             },
         };
     },
+    // v1.5: poster for one series, via its detail page. The wajik
+    // directory endpoint (/anime, A–Z, 450 titles) returns ONLY
+    // title/slug/href — no poster field at all (verified 2026-12-08),
+    // so the whole A–Z list rendered black covers. Posters are fetched
+    // lazily per visible batch by the Anime view (max ~6 parallel) and
+    // cached here per slug for the session, so scrolling back costs
+    // nothing. Throws if the detail has no poster — caller keeps the
+    // placeholder.
+    async posterFor(slug) {
+        const clean = String(slug || '').replace(/^oploverz:/, '');
+        if (!clean) throw new Error('slug kosong');
+        if (!this._posterCache) this._posterCache = new Map();
+        if (this._posterCache.has(clean)) return this._posterCache.get(clean);
+        const det = await this.detail(clean);
+        const poster = det?.data?.poster || '';
+        if (!poster) throw new Error('poster kosong');
+        this._posterCache.set(clean, poster);
+        return poster;
+    },
 };
 
 // ============================================================
@@ -1601,6 +1669,7 @@ export default {
     apishort, dramabosLive, dramaapi, settings, DRAMA_SOURCES,
     anime, oploverz, anichin, komik, komikku, KOMIK_SOURCES, getAllDramas,
 };
+
 
 
 
