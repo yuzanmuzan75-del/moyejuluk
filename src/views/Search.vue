@@ -75,7 +75,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
-import { anime, komik, goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels, apishort, dramabosLive, dramaapi, settings } from '../api';
+import { anime, oploverz, anichin, komik, goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels, apishort, dramabosLive, dramaapi, settings } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -159,9 +159,20 @@ const doSearch = async () => {
           default: res = [];
         }
         break;
-      case 'anime':
-        res = await anime.search(query.value);
+      case 'anime': {
+        // v1.3: cari di 3 sumber anime sekaligus, gabung hasilnya.
+        const settled = await Promise.allSettled([
+          anime.search(query.value),
+          oploverz.search(query.value),
+          anichin.search(query.value),
+        ]);
+        const merged = [];
+        for (const st of settled) {
+          if (st.status === 'fulfilled') merged.push(...(st.value?.data?.animeList || []));
+        }
+        res = { data: { animeList: merged } };
         break;
+      }
       case 'komik':
         res = await komik.search(activeSource.value, query.value);
         break;
@@ -279,4 +290,5 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 </style>
+
 
