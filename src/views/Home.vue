@@ -18,7 +18,7 @@
             <h2 class="hero-title">{{ getTitle(item) }}</h2>
             <p class="hero-desc">{{ getDescription(item) }}</p>
             <router-link 
-              :to="`/drama/goodshort/${item.bookId || item.id}`" 
+              :to="`/drama/dramafren/${item.id}`" 
               class="hero-btn"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
@@ -83,7 +83,7 @@
         <ContentCard
           v-for="item in dramaTrending.slice(0, 12)"
           :key="item.bookId || item.id"
-          :to="`/drama/goodshort/${item.bookId || item.id}?poster=${encodeURIComponent(getImage(item))}`"
+          :to="`/drama/dramafren/${item.id}?poster=${encodeURIComponent(getImage(item))}`"
           :poster="getImage(item)"
           :title="getTitle(item)"
         />
@@ -107,7 +107,7 @@
         <ContentCard
           v-for="item in dramaLatest.slice(0, 12)"
           :key="item.bookId || item.id"
-          :to="`/drama/goodshort/${item.bookId || item.id}?poster=${encodeURIComponent(getImage(item))}`"
+          :to="`/drama/dramafren/${item.id}?poster=${encodeURIComponent(getImage(item))}`"
           :poster="getImage(item)"
           :title="getTitle(item)"
         />
@@ -145,7 +145,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue';
-import { goodshort, komik } from '../api';
+import { dramafren, komik } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 
 const featuredDramas = ref([]);
@@ -163,15 +163,16 @@ const loading = ref({
 });
 
 const getImage = (item) => {
-  return item.coverWap || item.coverImgUrl || item.cover || item.poster || item.image || '';
+  return item.cover || item.coverWap || item.coverImgUrl || item.poster || item.image || '';
 };
 
 const getTitle = (item) => {
-  return item.bookName || item.name || item.title || '';
+  return item.title || item.bookName || item.name || '';
 };
 
 const getDescription = (item) => {
-  const intro = item.introduction || item.desc || item.description || item.synopsis || '';
+  const intro = item.introduction || item.desc || item.description || item.synopsis ||
+    (item.genres || []).join(' • ') || '';
   return intro.length > 100 ? intro.slice(0, 100) + '...' : intro;
 };
 
@@ -185,11 +186,12 @@ const startAutoSlide = () => {
 };
 
 onMounted(async () => {
-  // Drama Trending + Baru Update from GoodShort (live, Indonesian)
+  // v2.4: Drama Trending + Baru Update dari DramaFren (katalog diurut
+  // terbaru dulu: halaman 1 = tren/unggulan, halaman 2 = update berikut).
   try {
-    const home = await goodshort.home();
-    dramaTrending.value = home.trending || [];
-    dramaLatest.value = home.latest || [];
+    const [p1, p2] = await Promise.all([dramafren.catalog(1), dramafren.catalog(2)]);
+    dramaTrending.value = p1.items || [];
+    dramaLatest.value = p2.items || [];
     featuredDramas.value = dramaTrending.value.slice(0, 5);
     startAutoSlide();
   } catch (e) {
@@ -478,4 +480,5 @@ onUnmounted(() => {
   }
 }
 </style>
+
 
