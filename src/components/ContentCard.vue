@@ -1,12 +1,14 @@
 <template>
   <router-link :to="to" class="content-card" :class="{ horizontal }">
     <div class="card-poster">
-      <img 
-        v-if="poster" 
-        :src="poster" 
+      <img
+        v-if="poster && !imgFailed"
+        :key="poster"
+        :src="poster"
         :alt="title"
         loading="lazy"
-        @error="onImageError"
+        referrerpolicy="no-referrer"
+        @error="imgFailed = true"
       />
       <div v-else class="poster-placeholder">
         <span>{{ title?.charAt(0) || '?' }}</span>
@@ -22,6 +24,11 @@
 </template>
 
 <script setup>
+import { ref, watch } from 'vue';
+
+const imgFailed = ref(false);
+watch(() => props.poster, () => { imgFailed.value = false; });
+
 const props = defineProps({
   to: { type: [String, Object], required: true },
   poster: { type: String, default: '' },
@@ -32,9 +39,6 @@ const props = defineProps({
   horizontal: { type: Boolean, default: false },
 });
 
-const onImageError = (e) => {
-  e.target.style.display = 'none';
-};
 </script>
 
 <style scoped>
@@ -142,3 +146,4 @@ const onImageError = (e) => {
   overflow: hidden;
 }
 </style>
+
