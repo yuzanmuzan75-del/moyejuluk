@@ -780,20 +780,19 @@ export const anime = {
 };
 
 // ============================================================
-// KOMIK — 2 sources only (user decision 2026-12-08):
-//  1. Komikku (komiku.org) — UTAMA, update harian, manga+manhwa+manhua.
-//     Verified LIVE via runtime fetcher 2026-12-08 17:58-18:02 WIB:
-//     daftar 8.191 komik, homepage 8.214 judul / 440.756 chapter,
-//     detail One Piece ch.1201 (04/12/2026), chapter 18 gambar.
-//     NOTE: Cloudflare blocks ALL requests from this VM (403), so the
-//     HTML selectors below could NOT be re-verified from the VM — the
-//     phone test is the deciding check.
-//  2. ZeroneWatch (komiku.com) — cadangan, pola ZeroneDoo/zeronewatch-api.
-//     Domain TIDAK bisa di-resolve dari VM maupun fetcher (HTTP 000) —
-//     implemented from repo logic, status: BELUM terverifikasi hidup.
+// KOMIK — 1 source only (user decision 2026-12-08 18:14 WIB):
+//  Komikku (komiku.org) — manga + manhwa + manhua campur, daftar
+//  terbaru/populer/cari/detail/chapter.
+//  ZeroneWatch (komiku.com) DIBATALKAN atas keputusan user — jangan dipakai.
+//  SankaApi juga BUKAN sumber komik (itu provider Anime, terpisah, tetap mati).
+//  Komikku verified LIVE via runtime fetcher 2026-12-08 17:58-18:02 WIB:
+//  daftar 8.191 komik, homepage 8.214 judul / 440.756 chapter,
+//  detail One Piece ch.1201 (04/12/2026), chapter 18 gambar.
+//  NOTE: Cloudflare blocks ALL requests from this VM (403), so the
+//  HTML selectors below could NOT be re-verified from the VM — the
+//  phone test is the deciding check.
 // ============================================================
 const KM_BASE = 'https://komiku.org';
-const ZW_BASE = 'https://komiku.com';
 const kmHeaders = { 'User-Agent': UA_ANDROID, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7' };
 const TIME_RE = /(\d+\s*(menit|jam|hari|minggu|bulan)\s*lalu|baru saja)/i;
 
@@ -932,56 +931,12 @@ export const komikku = {
         return imgs;
     },
 };
-// ZeroneWatch logic (ZeroneDoo/zeronewatch-api) against komiku.com:
-// same comic shapes, chapter pages carry ts_reader.run JSON with image list.
-export const zerone = {
-    base: ZW_BASE,
-    async latest(page = 1) {
-        const html = await httpText(`${ZW_BASE}/page/${page}`, { headers: kmHeaders });
-        return parseKomikList(html).filter((x) => x.kind === 'comic');
-    },
-    async popular() {
-        const html = await httpText(`${ZW_BASE}/`, { headers: kmHeaders });
-        return parseKomikList(html).filter((x) => x.kind === 'comic');
-    },
-    async list(type = '', page = 1) {
-        const path = type === 'manhwa' ? `/manhwa-id/page/${page}` : type === 'manhua' ? `/manhua/page/${page}` : type === 'manga' ? `/manga/?type=manga&page=${page}` : `/page/${page}`;
-        const html = await httpText(`${ZW_BASE}${path}`, { headers: kmHeaders });
-        return parseKomikList(html).filter((x) => x.kind === 'comic');
-    },
-    async search(q, page = 1) {
-        const html = await httpText(`${ZW_BASE}/page/${page}/?s=${encodeURIComponent(q)}`, { headers: kmHeaders });
-        return parseKomikList(html).filter((x) => x.kind === 'comic');
-    },
-    async detail(slug) {
-        const html = await httpText(`${ZW_BASE}/manga/${encodeURIComponent(slug)}`, { headers: kmHeaders });
-        const d = parseKomikDetail(html, slug);
-        // ZeroneWatch chapter endpoints are relative paths (e.g. "one-piece-chapter-1201")
-        d.chapters = d.chapters.map((c) => ({ ...c, slug: c.slug.replace(/^\/?manga\//, '') }));
-        return d;
-    },
-    async chapterImages(endpoint) {
-        const html = await httpText(`${ZW_BASE}/${encodeURIComponent(endpoint)}`, { headers: kmHeaders });
-        const m = html.match(/ts_reader\.run\((\{[\s\S]*?\})\);/);
-        if (m) {
-            try {
-                const obj = JSON.parse(m[1]);
-                const imgs = obj?.sources?.[0]?.images || [];
-                if (imgs.length) return imgs;
-            } catch { /* fall through to img scan */ }
-        }
-        const imgs = parseKomikChapterImages(html);
-        if (!imgs.length) throw new Error('Gambar chapter tidak ditemukan.');
-        return imgs;
-    },
-};
 export const KOMIK_SOURCES = [
-    { id: 'komikku', label: 'Komikku ★ Utama', base: KM_BASE, note: 'Update harian • manga + manhwa + manhua' },
-    { id: 'zerone', label: 'ZeroneWatch', base: ZW_BASE, note: 'Cadangan • manga + manhwa + manhua' },
+    { id: 'komikku', label: 'Komikku', base: KM_BASE, note: 'Update harian • manga + manhwa + manhua' },
 ];
 // Unified komik client used by the views (source passed explicitly).
 export const komik = {
-    client(source) { return source === 'zerone' ? zerone : komikku; },
+    client(/* source — only komikku in v2 */) { return komikku; },
     latest: (source = 'komikku') => komik.client(source).latest(),
     popular: (source = 'komikku') => komik.client(source).popular(),
     list: (source = 'komikku', type = '', page = 1) => komik.client(source).list(type, page),
@@ -1018,5 +973,5 @@ export default {
     dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort,
     goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
     apishort, dramabosLive, dramaapi, settings, DRAMA_SOURCES,
-    anime, komik, komikku, zerone, KOMIK_SOURCES, getAllDramas,
+    anime, komik, komikku, KOMIK_SOURCES, getAllDramas,
 };
