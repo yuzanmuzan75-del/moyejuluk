@@ -81,7 +81,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
-import { anime, oploverz, anichin, komik, goodshort, dramabox, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels, apishort, dramabosLive, dramaapi, settings } from '../api';
+import { anime, oploverz, anichin, komik, goodshort, dramabox, nunodrama, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels, prefetchPages } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -99,13 +99,12 @@ const dramaSources = [
   { id: 'shortmax', label: 'ShortMax' },
   { id: 'reelshort', label: 'ReelShort' },
   { id: 'freereels', label: 'FreeReels' },
-  { id: 'apishort', label: 'APIShort 🔑' },
-  { id: 'dramabos', label: 'DramaBos 🔑' },
-  { id: 'dramaapi', label: 'DramaAPI 🔑' },
+  { id: 'nunodrama', label: 'NunoDrama' },
 ];
 const komikSources = [
   { id: 'komikku', label: 'Komikku ★' },
-]; // v2: hanya Komikku (keputusan user 08 Des 2026)
+  { id: 'komikindo', label: 'KomikIndo' },
+]; // v1.6: Komikku + KomikIndo (baru)
 const activeSource = ref('goodshort');
 const sourceTabs = computed(() => activeTab.value === 'drama' ? dramaSources : activeTab.value === 'komik' ? komikSources : []);
 
@@ -164,16 +163,33 @@ const doSearch = async () => {
     let res;
     switch (activeTab.value) {
       case 'drama':
+        // v1.6: cari 3 halaman paralel (20/hal) = ~60 hasil langsung untuk
+        // sumber yang paginasinya nyata; hapus 3 sumber key-gated.
         switch (activeSource.value) {
-          case 'goodshort': res = await goodshort.search(query.value, 1); break;
-          case 'dramabox': res = await dramabox.search(query.value, 1); break;
+          case 'goodshort': {
+            const r = await prefetchPages((p) => goodshort.search(query.value, p), [1, 2, 3]);
+            res = { items: r.items }; searchPage.value = r.lastPage || 1; searchHasMore.value = r.lastPage >= 3;
+            break;
+          }
+          case 'dramabox': {
+            const r = await prefetchPages((p) => dramabox.search(query.value, p), [1, 2, 3]);
+            res = { items: r.items }; searchPage.value = r.lastPage || 1; searchHasMore.value = r.lastPage >= 3;
+            break;
+          }
           case 'flickreels': res = await flickreelsWeb.search(query.value); break;
-          case 'shortmax': res = await shortmaxWeb.search(query.value, 1); break;
+          case 'shortmax': {
+            const r = await prefetchPages((p) => shortmaxWeb.search(query.value, p), [1, 2, 3]);
+            res = { items: r.items }; searchPage.value = r.lastPage || 1; searchHasMore.value = r.lastPage >= 3;
+            break;
+          }
           case 'reelshort': res = await reelshortWeb.search(query.value); break;
           case 'freereels': res = await freereels.search(query.value); break;
-          case 'apishort': res = await apishort.search(query.value); break;
-          case 'dramabos': res = await dramabosLive.search(query.value); break;
-          case 'dramaapi': res = await dramaapi.search(query.value); break;
+          // v1.6: NunoDrama (baru) — cari 3 halaman paralel (20/hal) = 60.
+          case 'nunodrama': {
+            const r = await prefetchPages((p) => nunodrama.search(query.value, p), [1, 2, 3]);
+            res = { items: r.items }; searchPage.value = r.lastPage || 1; searchHasMore.value = r.lastPage >= 3;
+            break;
+          }
           default: res = [];
         }
         break;
@@ -205,11 +221,12 @@ const doSearch = async () => {
       data = res?.data?.list || res?.data || res?.list || res || [];
     }
     results.value = Array.isArray(data) ? data : [];
-    // v1.5b: paginasi hasil cari (GoodShort / DramaBox / ShortMax).
-    searchPage.value = 1;
-    if (activeTab.value === 'drama' && activeSource.value === 'dramabox') searchHasMore.value = !!(res && res.hasMore);
-    else if (activeTab.value === 'drama' && (activeSource.value === 'goodshort' || activeSource.value === 'shortmax')) searchHasMore.value = results.value.length >= 20;
-    else searchHasMore.value = false;
+    // v1.5b/v1.6: paginasi hasil cari. Sumber dengan prefetch sudah
+    // mengisi searchPage/searchHasMore di atas — jangan ditimpa.
+    if (activeTab.value !== 'drama' || !['goodshort', 'dramabox', 'shortmax', 'nunodrama'].includes(activeSource.value)) {
+      searchPage.value = 1;
+      searchHasMore.value = false;
+    }
     console.log('Search results:', results.value);
   } catch (e) {
     error.value = 'Gagal mencari. Silakan coba lagi.';
@@ -232,12 +249,13 @@ const loadMoreSearch = async () => {
       res = r.items; searchHasMore.value = r.hasMore;
     }
     else if (activeTab.value === 'drama' && activeSource.value === 'shortmax') res = await shortmaxWeb.search(query.value, searchPage.value);
+    else if (activeTab.value === 'drama' && activeSource.value === 'nunodrama') res = await nunodrama.search(query.value, searchPage.value);
     else { searchHasMore.value = false; return; }
     const list = Array.isArray(res) ? res : [];
     const seen = new Set(results.value.map(getItemId));
     for (const it of list) if (!seen.has(getItemId(it))) results.value.push(it);
     if (!list.length) searchHasMore.value = false;
-    if (activeSource.value === 'goodshort' || activeSource.value === 'shortmax') searchHasMore.value = list.length >= 20;
+    if (activeSource.value === 'goodshort' || activeSource.value === 'shortmax' || activeSource.value === 'nunodrama') searchHasMore.value = list.length >= 20;
   } catch (e) {
     searchPage.value--;
     console.error(e);
@@ -350,6 +368,7 @@ onMounted(() => {
 }
 .load-more-btn:disabled { opacity: 0.5; }
 </style>
+
 
 
 
