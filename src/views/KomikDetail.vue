@@ -22,7 +22,9 @@
         />
         <div class="hero-info">
           <h2 class="hero-title">{{ data.title }}</h2>
-          <p v-if="data.status" class="hero-badge">{{ data.status === 1 ? 'Ongoing' : 'Completed' }}</p>
+          <p v-if="data.status" class="hero-badge">{{ data.status }}</p>
+          <p v-if="data.type" class="hero-meta">{{ data.type }}</p>
+          <p v-if="data.author" class="hero-meta">Author: {{ data.author }}</p>
           <p v-if="data.user_rate" class="hero-meta"><svg class="meta-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg> {{ data.user_rate }}</p>
           <p v-if="data.view_count" class="hero-meta"><svg class="meta-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg> {{ formatNumber(data.view_count) }} views</p>
         </div>
@@ -47,19 +49,19 @@
         <div class="chapter-list">
           <router-link
             v-for="ch in chapters"
-            :key="ch.chapter_id"
-            :to="`/read/${id}/${encodeURIComponent(ch.chapter_id)}`"
+            :key="ch.slug"
+            :to="`/read/${encodeURIComponent(id)}/${encodeURIComponent(ch.slug)}?s=${source}`"
             class="chapter-item"
           >
-            <span class="ch-title">Chapter {{ ch.chapter_title || getChapterNumber(ch) }}</span>
-            <span class="ch-date">{{ formatDate(ch.release_date) }}</span>
+            <span class="ch-title">{{ ch.title }}</span>
+            <span class="ch-date">{{ ch.date || '' }}</span>
           </router-link>
         </div>
       </section>
 
       <div class="action-bar" v-if="chapters.length > 0">
         <router-link 
-          :to="`/read/${id}/${encodeURIComponent(chapters[chapters.length - 1].chapter_id)}`" 
+          :to="`/read/${encodeURIComponent(id)}/${encodeURIComponent(chapters[chapters.length - 1].slug)}?s=${source}`" 
           class="read-btn"
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -83,6 +85,7 @@ import ErrorState from '../components/ErrorState.vue';
 const props = defineProps({ id: String });
 const route = useRoute();
 const id = props.id || route.params.id;
+const source = route.query.s || 'komikku';
 
 const data = ref(null);
 const chapters = ref([]);
@@ -92,15 +95,12 @@ const error = ref('');
 // Computed properties
 const posterUrl = computed(() => {
   if (!data.value) return '';
-  // Cover might be a full URL or need base URL
-  const cover = data.value.cover || data.value.image || '';
-  if (cover.startsWith('http')) return cover;
-  return cover ? `https://assets.shngm.id/thumbnail/image/${cover}` : '';
+  return data.value.image || data.value.cover || '';
 });
 
 const genreList = computed(() => {
-  if (!data.value?.taxonomy?.Genre) return [];
-  return data.value.taxonomy.Genre.map(g => g.name || g);
+  if (!data.value?.genres) return [];
+  return Array.isArray(data.value.genres) ? data.value.genres : [];
 });
 
 // Helper functions
@@ -113,8 +113,9 @@ const formatNumber = (num) => {
 
 const formatDate = (dateStr) => {
   if (!dateStr) return '';
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(dateStr)) return dateStr;
   const date = new Date(dateStr);
-  return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+  return isNaN(date) ? dateStr : date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
 };
 
 const getChapterNumber = (ch) => {
@@ -129,12 +130,9 @@ const loadData = async () => {
   error.value = '';
 
   try {
-    const [detailRes, chapterRes] = await Promise.all([
-      komik.detail(id),
-      komik.chapters(id),
-    ]);
-    data.value = detailRes.data || detailRes;
-    chapters.value = chapterRes.data || chapterRes || [];
+    const d = await komik.detail(source, id);
+    data.value = d || {};
+    chapters.value = d?.chapters || [];
   } catch (e) {
     error.value = 'Gagal memuat detail komik.';
     console.error(e);
@@ -291,3 +289,4 @@ onMounted(loadData);
   text-decoration: none;
 }
 </style>
+
