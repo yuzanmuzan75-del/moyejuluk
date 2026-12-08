@@ -796,6 +796,17 @@ export const DRAMA_SOURCES = [
 // ============================================================
 const OTB_ANIME = 'https://api.otakudesu.natee.my.id/api/v1/anime';
 const WAJIK_SEARCH = 'https://wajik-anime-api.vercel.app/otakudesu/search?q=';
+// v1.4: mirror resolution cache + preference rank. Verified 2026-12-08
+// (Psyren Ep 1, 9 mirrors): vidhide + mega resolve embeddable:true;
+// odcdn/odstream/ondesuhd (desustream.net) resolve embeddable:false.
+const mirrorCache = new Map();
+function capFirst(s) { const t = String(s || ''); return t ? t[0].toUpperCase() + t.slice(1) : t; }
+function otbMirrorRank(m) {
+    const q = parseInt(String(m?.quality || '0'), 10) || 0;
+    const p = String(m?.provider || '').toLowerCase();
+    const pr = p === 'vidhide' ? 0 : p === 'mega' ? 1 : 2;
+    return pr * 10000 - q;
+}
 function normAnimeItem(x) {
     if (!x) return null;
     const epNum = x.episode_count || (String(x.current_episode || '').match(/\d+/) || [''])[0];
@@ -844,12 +855,52 @@ export const anime = {
             },
         };
     },
+    // v1.4: resolve one mirror token into a playable iframe URL.
+    // GET /anime/mirror?content=<token> -> { data: { url, embeddable } }.
+    // Verified 2026-12-08 (Psyren Ep 1): vidhide/mega -> embeddable:true;
+    // ALL desustream mirrors -> embeddable:false. Old default stream_url
+    // IS a desustream URL — why Otakudesu never played on the phone.
+    async mirror(content) {
+        const key = String(content || '');
+        if (mirrorCache.has(key)) return mirrorCache.get(key);
+        const d = (await httpJson(`${OTB_ANIME}/mirror?content=${encodeURIComponent(key)}`)).data || {};
+        const out = { url: d.url || '', embeddable: !!d.embeddable };
+        mirrorCache.set(key, out);
+        return out;
+    },
     async episode(slug) {
         const d = (await httpJson(`${OTB_ANIME}/episode/${encodeURIComponent(slug)}`)).data || {};
+        const mirrors = Array.isArray(d.mirrors) ? d.mirrors : [];
+        // v1.4: do NOT play stream_url blindly (desustream, embeddable:false).
+        // Resolve mirror tokens in preference order (720p first, vidhide/mega
+        // first — both verified embeddable:true) in parallel; play the first
+        // one the API flags embeddable. Unresolved mirrors stay listed with
+        // their content token so AnimeWatch can resolve them on tap.
+        const ranked = [...mirrors]
+            .map((m, i) => ({ ...m, _i: i, _rank: otbMirrorRank(m) }))
+            .sort((a, b) => a._rank - b._rank || a._i - b._i);
+        const servers = ranked.map((m) => ({
+            name: `${capFirst(m.provider || 'Server')} ${m.quality || ''}`.trim(),
+            provider: m.provider || '', quality: m.quality || '', content: m.content || '',
+            url: '', embeddable: null,
+        }));
+        let bestUrl = '';
+        try {
+            const cands = ranked.slice(0, 6);
+            const settled = await Promise.allSettled(cands.map((m) => anime.mirror(m.content)));
+            for (let k = 0; k < cands.length; k++) {
+                const r = settled[k];
+                if (r.status !== 'fulfilled' || !r.value?.url) continue;
+                const srv = servers.find((s) => s.content === cands[k].content);
+                if (srv) { srv.url = r.value.url; srv.embeddable = r.value.embeddable; }
+                if (r.value.embeddable && !bestUrl) bestUrl = r.value.url;
+            }
+        } catch { /* fall through to stream_url fallback */ }
         return {
             data: {
                 title: d.episode || slug, animeId: d.anime?.slug || '',
-                defaultStreamingUrl: d.stream_url || '',
+                defaultStreamingUrl: bestUrl || d.stream_url || '',
+                servers,
                 mirrors: d.mirrors || [], downloadUrls: d.download_urls || {},
                 hasNextEpisode: !!d.has_next_episode,
                 nextEpisode: d.next_episode ? { episodeId: d.next_episode.slug } : null,
@@ -879,8 +930,8 @@ export const anime = {
         return { data: Array.isArray(d) ? d : [] };
     },
     async genreList(slug, page = 1) {
-        const d = (await httpJson(`${OTB_ANIME}/genres/${encodeURIComponent(slug)}`)).data;
-        return { data: d };
+        const d = (await httpJson(`${OTB_ANIME}/genres/${encodeURIComponent(slug)}`)).data || {};
+        return { data: { animeList: normAnimeList(d.anime || []) } };
     },
     async batch(slug) {
         const d = (await httpJson(`${OTB_ANIME}/batch/${encodeURIComponent(slug)}`)).data;
@@ -927,6 +978,26 @@ export const oploverz = {
         const d = (await httpJson(`${WAJIK_OP}/home`)).data || {};
         const list = (d.popularToday?.animeList || []).map(opNormHomeItem).filter(Boolean);
         return { data: { animeList: list } };
+    },
+    // v1.4: full A–Z directory — one response, 450 titles (verified 2026-12-08).
+    // v1.3 only showed the short "popular today" home list.
+    async directory() {
+        const d = (await httpJson(`${WAJIK_OP}/anime`)).data || {};
+        const list = (d.sectionList || []).flatMap((sec) => (sec.animeList || []).map((x) => ({
+            animeId: 'oploverz:' + (x.slug || ''), slug: 'oploverz:' + (x.slug || ''), title: x.title || '',
+            poster: x.poster || '', score: '', episodes: '', releaseDay: '',
+            status: '', type: '', letter: sec.letter || '',
+        }))).filter((x) => x.title && x.slug !== 'oploverz:');
+        return { data: { animeList: list } };
+    },
+    // v1.4: weekly release schedule (7 days, verified 2026-12-08).
+    async schedule() {
+        const d = (await httpJson(`${WAJIK_OP}/schedule`)).data || {};
+        const days = (d.scheduleList || []).map((day) => ({
+            day: day.day,
+            anime_list: (day.animeList || []).map((a) => ({ title: a.title || a.slug, slug: 'oploverz:' + (a.slug || ''), poster: a.poster || '' })),
+        }));
+        return { data: days };
     },
     async search(q) {
         const d = (await httpJson(`${WAJIK_OP}/search?q=${encodeURIComponent(q)}`)).data || {};
@@ -1084,32 +1155,89 @@ function parseAnichinEpisode(html) {
     }
     return { title, embeds };
 }
+function aniCardsToList(cards) {
+    const seen = new Set();
+    return cards.map((c) => {
+        const epSlug = aniSlugFromHref(c.href);
+        const id = 'anichin:' + epSlug;
+        if (seen.has(id)) return null;
+        seen.add(id);
+        return {
+            animeId: id, slug: id, title: c.title,
+            poster: c.img, score: '', episodes: c.ep || '', releaseDay: '', status: '',
+            type: c.type || '', watchId: 'anichin:' + epSlug,
+        };
+    }).filter(Boolean);
+}
+function aniHasNextPage(html, page) {
+    return String(html || '').includes(`/page/${page + 1}/`);
+}
+function aniServerRank(name, src) {
+    // v1.4: prefer embeds that play cleanly in a WebView; the two hosts
+    // that answer 403 + SAMEORIGIN always rank last, the old default
+    // (first mirror) ranks below the clean file hosts.
+    const s = `${name || ""} ${src || ""}`.toLowerCase();
+    if (s.includes('rumble')) return 0;
+    if (s.includes('d.tube')) return 1;
+    if (s.includes('abyssplayer')) return 2;
+    if (s.includes('odysee')) return 3;
+    if (s.includes('vidhide')) return 4;
+    if (s.includes('morenicius')) return 4;
+    if (s.includes('mega')) return 5;
+    if (s.includes('nunadrama') || s.includes('dailymotion')) return 6;
+    if (s.includes('/videoembed/')) return 7;
+    if (s.includes('my3cloud') || s.includes('doods')) return 8;
+    if (s.includes('nuvorel') || s.includes('streamruby')) return 9;
+    return 5;
+}
+function parseAnichinGenres(html) {
+    const out = [];
+    const seen = new Set();
+    const re = /<a[^>]+href="\/genres\/([a-z0-9\-]+)\/"[^>]*>([^<]*)<\/a>/gi;
+    let m;
+    while ((m = re.exec(html || '')) !== null) {
+        const slug = m[1];
+        const title = decodeEnt(stripTags(m[2])) || slug;
+        if (slug && !seen.has(slug)) { seen.add(slug); out.push({ slug, title }); }
+    }
+    return out.sort((a, b) => a.title.localeCompare(b.title));
+}
 export const anichin = {
-    async home() {
-        const html = await httpText(`${ANI_BASE}/`, { headers: aniHeaders });
-        const cards = parseAnichinCards(html);
-        const list = cards.map((c) => {
-            const epSlug = aniSlugFromHref(c.href);
-            return {
-                animeId: 'anichin:' + epSlug, slug: 'anichin:' + epSlug, title: c.title,
-                poster: c.img, score: '', episodes: c.ep || '', releaseDay: '', status: '',
-                type: c.type || '', watchId: 'anichin:' + epSlug,
-            };
-        });
-        return { data: { animeList: list } };
+    // v1.4: home is PAGINATED — page 1 = 37 latest episodes, page 2+ more.
+    // v1.3 only ever fetched page 1, so the catalog stopped at 37 titles.
+    async home(page = 1) {
+        const p = Math.max(1, Number(page) || 1);
+        const url = p === 1 ? `${ANI_BASE}/` : `${ANI_BASE}/page/${p}/`;
+        const html = await httpText(url, { headers: aniHeaders });
+        return { data: { animeList: aniCardsToList(parseAnichinCards(html)), hasMore: aniHasNextPage(html, p) } };
     },
-    async search(q) {
-        const html = await httpText(`${ANI_BASE}/?s=${encodeURIComponent(q)}`, { headers: aniHeaders });
-        const cards = parseAnichinCards(html);
-        const list = cards.map((c) => {
-            const slug = aniSlugFromHref(c.href);
-            return {
-                animeId: 'anichin:' + slug, slug: 'anichin:' + slug, title: c.title,
-                poster: c.img, score: '', episodes: c.ep || '', releaseDay: '', status: '',
-                type: c.type || '',
-            };
-        });
-        return { data: { animeList: list } };
+    // v1.4: completed series, paginated (15+ pages x 30, verified 2026-12-08).
+    async complete(page = 1) {
+        const p = Math.max(1, Number(page) || 1);
+        const url = p === 1 ? `${ANI_BASE}/completed/` : `${ANI_BASE}/completed/page/${p}/`;
+        const html = await httpText(url, { headers: aniHeaders });
+        return { data: { animeList: aniCardsToList(parseAnichinCards(html)), hasMore: aniHasNextPage(html, p) } };
+    },
+    // v1.4: genre list (16 genres found on home) + per-genre pages (10/page).
+    async genres() {
+        const html = await httpText(`${ANI_BASE}/`, { headers: aniHeaders });
+        return { data: parseAnichinGenres(html) };
+    },
+    async genreList(slug, page = 1) {
+        const p = Math.max(1, Number(page) || 1);
+        const clean = String(slug || '').replace(/^anichin:genre:/, '');
+        const url = p === 1 ? `${ANI_BASE}/genres/${encodeURIComponent(clean)}/` : `${ANI_BASE}/genres/${encodeURIComponent(clean)}/page/${p}/`;
+        const html = await httpText(url, { headers: aniHeaders });
+        return { data: { animeList: aniCardsToList(parseAnichinCards(html)), hasMore: aniHasNextPage(html, p) } };
+    },
+    // v1.4: search is PAGINATED — /page/N/?s=<q> (verified 2026-12-08).
+    async search(q, page = 1) {
+        const p = Math.max(1, Number(page) || 1);
+        const url = p === 1
+            ? `${ANI_BASE}/?s=${encodeURIComponent(q)}`
+            : `${ANI_BASE}/page/${p}/?s=${encodeURIComponent(q)}`;
+        const html = await httpText(url, { headers: aniHeaders });
+        return { data: { animeList: aniCardsToList(parseAnichinCards(html)), hasMore: aniHasNextPage(html, p) } };
     },
     async detail(slug) {
         const clean = String(slug || '').replace(/^anichin:/, '');
@@ -1138,11 +1266,18 @@ export const anichin = {
         const ep = parseAnichinEpisode(html);
         if (!ep.embeds.length) throw new Error('Video Anichin tidak ditemukan');
         const seriesSlug = clean.replace(/-episode-\d+-subtitle-indonesia\/?$/, '');
+        // v1.4: ALL 11 mirrors are now exposed as switchable servers, ordered
+        // by aniServerRank — the old code only ever played embeds[0] (first
+        // mirror) with no way to switch when it failed on the phone.
+        const servers = ep.embeds
+            .map((e) => ({ name: e.name || 'Server', src: e.src, provider: e.name || '', quality: '', content: '' }))
+            .sort((a, b) => aniServerRank(a.name, a.src) - aniServerRank(b.name, b.src));
         return {
             data: {
                 title: ep.title || clean, animeId: 'anichin:' + seriesSlug,
-                defaultStreamingUrl: ep.embeds[0].src,
-                mirrors: ep.embeds.map((e) => ({ provider: e.name, quality: '' })),
+                defaultStreamingUrl: servers[0]?.src || '',
+                servers,
+                mirrors: servers.map((s) => ({ provider: s.name, quality: '' })),
                 downloadUrls: {},
                 hasNextEpisode: false, nextEpisode: null,
                 hasPrevEpisode: false, prevEpisode: null,
@@ -1458,7 +1593,7 @@ export async function getAllDramas(page = 1) {
 }
 
 // Test-only export of the komik HTML parsers (used by the Node test harness).
-export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList, parseAnichinCards, parseAnichinDetail, parseAnichinEpisode, aniDecodeEmbed, aniSlugFromHref, opSlugFromHref };
+export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList, parseAnichinCards, parseAnichinDetail, parseAnichinEpisode, aniDecodeEmbed, aniSlugFromHref, opSlugFromHref, aniCardsToList, aniHasNextPage, aniServerRank, parseAnichinGenres, otbMirrorRank };
 
 export default {
     dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort,
@@ -1466,5 +1601,6 @@ export default {
     apishort, dramabosLive, dramaapi, settings, DRAMA_SOURCES,
     anime, oploverz, anichin, komik, komikku, KOMIK_SOURCES, getAllDramas,
 };
+
 
 
