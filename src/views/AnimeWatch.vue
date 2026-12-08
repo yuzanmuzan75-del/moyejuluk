@@ -1,5 +1,14 @@
 <template>
-  <div class="watch page">
+  <!-- v1.5: swipe vertikal = ganti episode (↑ berikut, ↓ sebelum).
+       Catatan: pemutar anime adalah iframe lintas origin, jadi gesture
+       yang dimulai DI ATAS video ditelan iframe dan tidak sampai ke
+       aplikasi — swipe bekerja dari area di luar video (header/server/
+       navigasi). Tombol Sebelumnya/Selanjutnya di bawah selalu jalan. -->
+  <div
+    class="watch page"
+    @touchstart.passive="onTouchStart"
+    @touchend.passive="onTouchEnd"
+  >
     <header class="watch-header">
       <button class="back-btn" @click="$router.back()">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -110,6 +119,10 @@
         <div v-else class="nav-placeholder"></div>
       </div>
 
+      <!-- v1.5: toast + petunjuk swipe -->
+      <p v-if="swipeToast" class="swipe-toast-line">{{ swipeToast }}</p>
+      <p class="swipe-hint-line">Geser ↑ episode berikut • ↓ episode sebelum (dari luar area video)</p>
+
       <!-- Back to Anime -->
       <div class="back-to-anime" v-if="data.animeId">
         <router-link :to="`/anime/${encodeURIComponent(data.animeId)}`" class="back-link">
@@ -122,12 +135,13 @@
 
 <script setup>
 import { ref, onMounted, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { anime, oploverz, anichin } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
 const route = useRoute();
+const router = useRouter();
 const episodeId = ref(route.params.episodeId);
 
 const data = ref(null);
@@ -316,6 +330,46 @@ const onFrameError = () => {
     failedServers.value.add(activeServer.value);
     tryNext(activeServer.value);
   }
+};
+
+// v1.5: ganti episode dengan swipe vertikal (↑ berikut, ↓ sebelum).
+// Sama seperti Watch drama, ambang 60px + dominan vertikal. Batas:
+// gesture yang dimulai di atas iframe video tidak sampai ke aplikasi
+// (iframe lintas origin menelan sentuhan), jadi swipe anime hanya
+// bekerja dari area di luar video; tombol Sebelumnya/Selanjutnya tetap
+// jalan penuh.
+const touchStartX = ref(0);
+const touchStartY = ref(0);
+const swipeToast = ref('');
+let swipeToastTimer = null;
+const showSwipeToast = (msg) => {
+  swipeToast.value = msg;
+  if (swipeToastTimer) clearTimeout(swipeToastTimer);
+  swipeToastTimer = setTimeout(() => { swipeToast.value = ''; }, 1800);
+};
+const goEpisode = (dir) => {
+  const target = dir > 0 ? data.value?.nextEpisode : data.value?.prevEpisode;
+  const has = dir > 0 ? data.value?.hasNextEpisode : data.value?.hasPrevEpisode;
+  if (!has || !target?.episodeId) {
+    showSwipeToast(dir > 0 ? 'Sudah episode terakhir' : 'Sudah episode pertama');
+    return;
+  }
+  router.push(`/watch/anime/${encodeURIComponent(target.episodeId)}`);
+};
+const onTouchStart = (e) => {
+  const t = e.changedTouches?.[0];
+  if (!t) return;
+  touchStartX.value = t.clientX;
+  touchStartY.value = t.clientY;
+};
+const onTouchEnd = (e) => {
+  const t = e.changedTouches?.[0];
+  if (!t) return;
+  const dx = t.clientX - touchStartX.value;
+  const dy = t.clientY - touchStartY.value;
+  if (Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+  if (dy < 0) goEpisode(1); // geser ke atas = episode berikutnya
+  else goEpisode(-1); // geser ke bawah = episode sebelumnya
 };
 
 // v1.4: cross-source fallback — same title on the other two sources.
@@ -558,6 +612,22 @@ onMounted(loadData);
   flex: 1;
 }
 
+/* v1.5: toast + petunjuk swipe ganti episode */
+.swipe-toast-line {
+  text-align: center;
+  color: var(--accent);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  padding: 0 var(--space-md);
+}
+
+.swipe-hint-line {
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  padding: 0 var(--space-md) var(--space-sm);
+}
+
 .back-to-anime {
   padding: 0 var(--space-md) calc(var(--navbar-height) + var(--space-xl));
   text-align: center;
@@ -568,3 +638,4 @@ onMounted(loadData);
   font-size: var(--font-size-sm);
 }
 </style>
+
