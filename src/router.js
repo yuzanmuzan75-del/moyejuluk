@@ -20,79 +20,79 @@ const routes = [
         path: '/',
         name: 'Home',
         component: () => import('./views/Home.vue'),
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/drama',
         name: 'Drama',
         component: () => import('./views/Drama.vue'),
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/anime',
         name: 'Anime',
         component: () => import('./views/Anime.vue'),
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/komik',
         name: 'Komik',
         component: () => import('./views/Komik.vue'),
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/search',
         name: 'Search',
         component: () => import('./views/Search.vue'),
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/account',
         name: 'Account',
         component: () => import('./views/Account.vue'),
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/drama/:source/:id',
         name: 'DramaDetail',
         component: () => import('./views/DramaDetail.vue'),
         props: true,
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/anime/:id',
         name: 'AnimeDetail',
         component: () => import('./views/AnimeDetail.vue'),
         props: true,
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/komik/:id',
         name: 'KomikDetail',
         component: () => import('./views/KomikDetail.vue'),
         props: true,
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/watch/:source/:id/:episode?',
         name: 'Watch',
         component: () => import('./views/Watch.vue'),
         props: true,
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/watch/anime/:episodeId',
         name: 'AnimeWatch',
         component: () => import('./views/AnimeWatch.vue'),
         props: true,
-        meta: { requiresAuth: true },
+        meta: {},
     },
     {
         path: '/read/:id/:chapter',
         name: 'Read',
         component: () => import('./views/Read.vue'),
         props: true,
-        meta: { requiresAuth: true },
+        meta: {},
     },
 ];
 
@@ -105,20 +105,8 @@ const router = createRouter({
     },
 });
 
-// Auth guard
-router.beforeEach(async (to, from, next) => {
-    const { data: { session } } = await supabase.auth.getSession();
-    const isAuthenticated = !!session;
-
-    if (to.meta.requiresAuth && !isAuthenticated) {
-        // Redirect to login if not authenticated
-        next('/login');
-    } else if (to.meta.guest && isAuthenticated) {
-        // Redirect to home if already logged in
-        next('/');
-    } else {
-        next();
-    }
+// No-login mode: all routes open, no Supabase login required
+router.beforeEach((to, from, next) => {
+    next();
 });
-
 export default router;
