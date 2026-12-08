@@ -43,6 +43,7 @@ public class NunoPlayerActivity extends AppCompatActivity {
     public static final String EXTRA_EPISODE = "episode"; // 1-based
     public static final String EXTRA_TOTAL = "total";
     public static final String EXTRA_TITLE = "title";
+    public static final String EXTRA_URL_TEMPLATE = "urlTemplate"; // mis. .../watch/05/{id}?ep={ep}
 
     private static final int SWIPE_MIN_DY = 120; // px
     private static final long SWIPE_MAX_MS = 600;
@@ -59,6 +60,7 @@ public class NunoPlayerActivity extends AppCompatActivity {
     private int episode = 1;
     private int total = 0;
     private String title = "";
+    private String urlTemplate = ""; // kosong = tanpa pola episode (mis. DramaFren): slide nonaktif
 
     @SuppressLint({ "SetJavaScriptEnabled", "ClickableViewAccessibility" })
     @Override
@@ -72,6 +74,12 @@ public class NunoPlayerActivity extends AppCompatActivity {
         total = intent.getIntExtra(EXTRA_TOTAL, 0);
         title = intent.getStringExtra(EXTRA_TITLE);
         if (title == null) title = "";
+        urlTemplate = intent.getStringExtra(EXTRA_URL_TEMPLATE);
+        if ((urlTemplate == null || urlTemplate.isEmpty()) && !dramaId.isEmpty()) {
+            // Default lama: pola watch NunoDrama.
+            urlTemplate = "https://nunodrama.my.id/watch/05/{id}?ep={ep}";
+        }
+        if (urlTemplate == null) urlTemplate = "";
         String url = intent.getStringExtra(EXTRA_URL);
         if (url == null || url.isEmpty()) {
             url = episodeUrl(episode);
@@ -114,12 +122,14 @@ public class NunoPlayerActivity extends AppCompatActivity {
         prevBtn.setTextColor(Color.WHITE);
         prevBtn.setBackgroundColor(Color.TRANSPARENT);
         prevBtn.setOnClickListener(v -> goToEpisode(episode - 1));
+        if (urlTemplate.isEmpty()) prevBtn.setVisibility(View.GONE);
         toolbar.addView(prevBtn);
 
         episodeLabel = new TextView(this);
         episodeLabel.setTextColor(Color.parseColor("#f6610f"));
         episodeLabel.setTextSize(13);
         episodeLabel.setPadding(4, 0, 4, 0);
+        if (urlTemplate.isEmpty()) episodeLabel.setVisibility(View.GONE);
         toolbar.addView(episodeLabel);
 
         Button nextBtn = new Button(this);
@@ -127,6 +137,7 @@ public class NunoPlayerActivity extends AppCompatActivity {
         nextBtn.setTextColor(Color.WHITE);
         nextBtn.setBackgroundColor(Color.TRANSPARENT);
         nextBtn.setOnClickListener(v -> goToEpisode(episode + 1));
+        if (urlTemplate.isEmpty()) nextBtn.setVisibility(View.GONE);
         toolbar.addView(nextBtn);
 
         rootLayout.addView(toolbar, new LinearLayout.LayoutParams(
@@ -235,8 +246,13 @@ public class NunoPlayerActivity extends AppCompatActivity {
         });
 
         webView.loadUrl(url);
-        Toast.makeText(this, "Geser ↑ episode berikut • ↓ episode sebelum",
-                Toast.LENGTH_SHORT).show();
+        if (urlTemplate.isEmpty()) {
+            Toast.makeText(this, "Pilih serial di halaman ini, lalu tekan putar",
+                    Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(this, "Geser ↑ episode berikut • ↓ episode sebelum",
+                    Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void updateEpisodeLabel() {
@@ -263,10 +279,11 @@ public class NunoPlayerActivity extends AppCompatActivity {
     }
 
     private String episodeUrl(int ep) {
-        return "https://nunodrama.my.id/watch/05/" + dramaId + "?ep=" + ep;
+        return urlTemplate.replace("{id}", dramaId).replace("{ep}", String.valueOf(ep));
     }
 
     private void goToEpisode(int ep) {
+        if (urlTemplate.isEmpty()) return; // tanpa pola episode: navigasi lewat halaman situs
         if (dramaId.isEmpty()) return;
         if (ep < 1) {
             Toast.makeText(this, "Sudah episode pertama", Toast.LENGTH_SHORT).show();
