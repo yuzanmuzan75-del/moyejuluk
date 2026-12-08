@@ -1,12 +1,11 @@
-// Moyejuluk v2.2 — Unduhan: simpan episode ke penyimpanan eksternal aplikasi
+// Moyejuluk v2.4 — Unduhan: simpan episode ke penyimpanan eksternal aplikasi
 // supaya tetap bisa diputar offline saat kuota habis.
 // ATURAN:
-// - HANYA sumber yang videonya standar (MP4 langsung / HLS tanpa enkripsi):
-//   DramaBox, GoodShort, FlickReels, ReelShort, FreeReels.
-// - HANYA episode GRATIS yang sudah bisa diputar (tombol hanya muncul bila
-//   resolveVideoUrl berhasil memberi URL; episode terkunci tidak punya URL).
-// - NunoDrama/ShortMax DIKECUALIKAN — segmennya terenkripsi, unduhannya
-//   tidak akan bisa diputar offline; jangan buat tombol download palsu.
+// - HANYA DramaFren (v2.4): videonya MP4 standar langsung, semua episode
+//   gratis. Sumber drama lama DIHAPUS (GoodShort, DramaBox, FlickReels,
+//   ReelShort, FreeReels, NunoDrama, ShortMax) — videonya terkunci /
+//   segmennya terenkripsi, unduhannya tidak akan bisa diputar offline;
+//   jangan buat tombol download palsu.
 // - TIDAK ADA dekripsi, TIDAK ADA bypass proteksi, TIDAK ADA episode
 //   terkunci/berbayar. Playlist HLS yang mengandung #EXT-X-KEY DITOLAK
 //   mentah-mentah (throw) sebelum segmen mana pun diunduh.
@@ -15,13 +14,14 @@
 //   tambahan di Android 11. Kartu SD lepas-pasang TIDAK BISA ditulis
 //   langsung oleh aplikasi (butuh Storage Access Framework) — berkas
 //   mendarat di penyimpanan eksternal utama, bukan root kartu SD.
-// - HLS offline: manifest + semua segmen diunduh, manifest ditulis ulang
-//   dengan URI segmen relatif (nama berkas lokal), lalu diputar hls.js
-//   dari berkas manifest lokal (convertFileSrc).
+// - HLS offline: hanya untuk unduhan LAMA (v2.2/v2.3) yang masih tersimpan;
+//   manifest + semua segmen diunduh, manifest ditulis ulang dengan URI
+//   segmen relatif (nama berkas lokal), lalu diputar hls.js dari berkas
+//   manifest lokal (convertFileSrc).
 import { CapacitorHttp, Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 
-export const DOWNLOADABLE_SOURCES = ['dramabox', 'goodshort', 'flickreels', 'reelshort', 'freereels'];
+export const DOWNLOADABLE_SOURCES = ['dramafren'];
 export const DOWNLOAD_DIR = 'Moyejuluk';
 const META_KEY = 'moyejuluk_downloads_v1';
 const UA = 'Mozilla/5.0 (Linux; Android 11; SM-A505F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
@@ -90,7 +90,7 @@ async function fetchRange(url, start, end) {
     return { bytes: r.bytes, status: r.status, total };
 }
 
-// ---- MP4 langsung (DramaBox) ----
+// ---- MP4 langsung (DramaFren) ----
 async function downloadMp4(url, onProgress, shouldCancel) {
     const parts = [];
     let total = 0;
@@ -124,7 +124,7 @@ async function downloadMp4(url, onProgress, shouldCancel) {
     return { bytes: all, size: done };
 }
 
-// ---- HLS (GoodShort, FlickReels, ReelShort, FreeReels) ----
+// ---- HLS (unduhan lama v2.2/v2.3; sumber baru v2.4 hanya MP4) ----
 // Fungsi murni (bisa diuji Node tanpa Filesystem): parse + tulis ulang.
 export function parseHlsManifest(text) {
     if (!text.includes('#EXTM3U')) throw new Error('Format playlist tidak dikenali');
@@ -260,3 +260,4 @@ export async function localPlayUrl(item) {
     const { uri } = await Filesystem.getUri({ path: `${item.dir}/${item.file}`, directory: Directory.External });
     return Capacitor.convertFileSrc(uri);
 }
+
