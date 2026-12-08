@@ -24,6 +24,13 @@
 
         </activity>
 
+        <!-- v2.3: pemutar NunoDrama di WebView dalam aplikasi (bukan browser luar). -->
+        <activity
+            android:name=".NunoPlayerActivity"
+            android:exported="false"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:theme="@style/AppTheme.NoActionBar" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -39,5 +46,4 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 </manifest>
-
 
