@@ -62,7 +62,7 @@
           :to="getItemLink(item)"
           :poster="item.cover || item.coverUrl || item.poster || item.image || item.thumbnail"
           :title="item.title || item.name || item.bookName"
-          :episode="item.episode || item.episodeCount"
+          :episode="item.episode || item.episodeCount || item.episodes"
           :badge="item.type || item.status"
           :fetch-referer="getFetchReferer(item)"
         />
@@ -81,7 +81,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
-import { anime, oploverz, anichin, komik, goodshort, dramabox, nunodrama, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels, prefetchPages } from '../api';
+import { anime, oploverz, anichin, komik, dramafren } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -92,20 +92,15 @@ const tabs = [
   { id: 'komik', label: 'Komik' },
 ];
 
+// v2.4: SATU sumber drama (DramaFren). Sumber lama dihapus — terkunci.
 const dramaSources = [
-  { id: 'goodshort', label: 'GoodShort' },
-  { id: 'dramabox', label: 'DramaBox' },
-  { id: 'flickreels', label: 'FlickReels' },
-  { id: 'shortmax', label: 'ShortMax' },
-  { id: 'reelshort', label: 'ReelShort' },
-  { id: 'freereels', label: 'FreeReels' },
-  { id: 'nunodrama', label: 'NunoDrama' },
+  { id: 'dramafren', label: 'DramaFren' },
 ];
 const komikSources = [
   { id: 'komikku', label: 'Komikku ★' },
   { id: 'komikindo', label: 'KomikIndo' },
 ]; // v1.6: Komikku + KomikIndo (baru)
-const activeSource = ref('goodshort');
+const activeSource = ref('dramafren');
 const sourceTabs = computed(() => activeTab.value === 'drama' ? dramaSources : activeTab.value === 'komik' ? komikSources : []);
 
 const searchInput = ref(null);
@@ -149,7 +144,7 @@ const getItemLink = (item) => {
 };
 
 // Reset source sub-tab when the category changes
-watch(activeTab, (v) => { activeSource.value = v === 'drama' ? 'goodshort' : v === 'komik' ? 'komikku' : activeSource.value; });
+watch(activeTab, (v) => { activeSource.value = v === 'drama' ? 'dramafren' : v === 'komik' ? 'komikku' : activeSource.value; });
 
 const doSearch = async () => {
   if (!query.value.trim()) return;
@@ -162,36 +157,15 @@ const doSearch = async () => {
   try {
     let res;
     switch (activeTab.value) {
-      case 'drama':
-        // v1.6: cari 3 halaman paralel (20/hal) = ~60 hasil langsung untuk
-        // sumber yang paginasinya nyata; hapus 3 sumber key-gated.
-        switch (activeSource.value) {
-          case 'goodshort': {
-            const r = await prefetchPages((p) => goodshort.search(query.value, p), [1, 2, 3]);
-            res = { items: r.items }; searchPage.value = r.lastPage || 1; searchHasMore.value = r.lastPage >= 3;
-            break;
-          }
-          case 'dramabox': {
-            const r = await prefetchPages((p) => dramabox.search(query.value, p), [1, 2, 3]);
-            res = { items: r.items }; searchPage.value = r.lastPage || 1; searchHasMore.value = r.lastPage >= 3;
-            break;
-          }
-          case 'flickreels': res = await flickreelsWeb.search(query.value); break;
-          case 'shortmax': {
-            const r = await prefetchPages((p) => shortmaxWeb.search(query.value, p), [1, 2, 3]);
-            res = { items: r.items }; searchPage.value = r.lastPage || 1; searchHasMore.value = r.lastPage >= 3;
-            break;
-          }
-          case 'reelshort': res = await reelshortWeb.search(query.value); break;
-          case 'freereels': res = await freereels.search(query.value); break;
-          // v1.6: NunoDrama (baru) — cari 3 halaman paralel (20/hal) = 60.
-          case 'nunodrama': {
-            const r = await prefetchPages((p) => nunodrama.search(query.value, p), [1, 2, 3]);
-            res = { items: r.items }; searchPage.value = r.lastPage || 1; searchHasMore.value = r.lastPage >= 3;
-            break;
-          }
-          default: res = [];
-        }
+      case 'drama': {
+        // v2.4: DramaFren — cari di sisi klien dengan memindai katalog
+        // (6 halaman per panggilan, lanjut lewat "Muat Lebih Banyak").
+        const r = await dramafren.search(query.value, 1);
+        res = { items: r.items };
+        searchPage.value = r.nextPage || 1;
+        searchHasMore.value = r.hasMore;
+        break;
+      }
         break;
       case 'anime': {
         // v1.3: cari di 3 sumber anime sekaligus, gabung hasilnya.
@@ -216,14 +190,14 @@ const doSearch = async () => {
     if (activeTab.value === 'anime') {
       data = res?.data?.animeList || res?.data || [];
     } else if (Array.isArray(res?.items)) {
-      data = res.items; // v1.5b: dramabox.search -> { items, hasMore }
+      data = res.items; // v2.4: dramafren.search -> { items, nextPage, hasMore }
     } else {
       data = res?.data?.list || res?.data || res?.list || res || [];
     }
     results.value = Array.isArray(data) ? data : [];
     // v1.5b/v1.6: paginasi hasil cari. Sumber dengan prefetch sudah
     // mengisi searchPage/searchHasMore di atas — jangan ditimpa.
-    if (activeTab.value !== 'drama' || !['goodshort', 'dramabox', 'shortmax', 'nunodrama'].includes(activeSource.value)) {
+    if (activeTab.value !== 'drama') {
       searchPage.value = 1;
       searchHasMore.value = false;
     }
@@ -236,28 +210,24 @@ const doSearch = async () => {
   }
 };
 
-// v1.5b: halaman berikut hasil cari (tanpa mengulang halaman 1).
+// v2.4: halaman berikut hasil cari DramaFren — lanjut memindai katalog
+// dari halaman berikut (tanpa mengulang halaman yang sudah dipindai).
 const loadMoreSearch = async () => {
   if (loadingMore.value || !searchHasMore.value || !query.value.trim()) return;
   loadingMore.value = true;
-  searchPage.value++;
   try {
-    let res = [];
-    if (activeTab.value === 'drama' && activeSource.value === 'goodshort') res = await goodshort.search(query.value, searchPage.value);
-    else if (activeTab.value === 'drama' && activeSource.value === 'dramabox') {
-      const r = await dramabox.search(query.value, searchPage.value);
-      res = r.items; searchHasMore.value = r.hasMore;
+    if (activeTab.value === 'drama' && activeSource.value === 'dramafren' && searchPage.value) {
+      const r = await dramafren.search(query.value, searchPage.value);
+      const seen = new Set(results.value.map(getItemId));
+      for (const it of r.items) if (!seen.has(getItemId(it))) results.value.push(it);
+      searchPage.value = r.nextPage || searchPage.value;
+      searchHasMore.value = r.hasMore;
+      if (!r.items.length) searchHasMore.value = false;
+    } else {
+      searchHasMore.value = false;
+      return;
     }
-    else if (activeTab.value === 'drama' && activeSource.value === 'shortmax') res = await shortmaxWeb.search(query.value, searchPage.value);
-    else if (activeTab.value === 'drama' && activeSource.value === 'nunodrama') res = await nunodrama.search(query.value, searchPage.value);
-    else { searchHasMore.value = false; return; }
-    const list = Array.isArray(res) ? res : [];
-    const seen = new Set(results.value.map(getItemId));
-    for (const it of list) if (!seen.has(getItemId(it))) results.value.push(it);
-    if (!list.length) searchHasMore.value = false;
-    if (activeSource.value === 'goodshort' || activeSource.value === 'shortmax' || activeSource.value === 'nunodrama') searchHasMore.value = list.length >= 20;
   } catch (e) {
-    searchPage.value--;
     console.error(e);
   } finally {
     loadingMore.value = false;
@@ -368,6 +338,7 @@ onMounted(() => {
 }
 .load-more-btn:disabled { opacity: 0.5; }
 </style>
+
 
 
 
