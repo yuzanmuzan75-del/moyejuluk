@@ -760,23 +760,120 @@ export const DRAMA_SOURCES = [
 ];
 
 // ============================================================
-// ANIME API (Sankavollerei) — returns HTML bot-check, not JSON.
-// Menu Anime currently broken; replacement deferred (see progress.md).
+// ANIME — Otakudesu via otakudesu-be (rizkyhaksono/otakudesu-be, MIT)
+// Hosted JSON API, no key, no login, subtitle Indonesia.
+// Base: https://api.otakudesu.natee.my.id/api/v1/anime
+// Verified LIVE 2026-12-08 18:30-18:45 WIB (curl, Android UA):
+//  home/ongoing/1/search/naruto/detail/episode/schedule/genres
+//  all HTTP 200 with real data (ongoing "Psyren" Ep 7, search
+//  "naruto" -> Boruto, detail One Piece episode_lists, episode
+//  stream_url desustream embed + mirrors + mp4 downloads).
+//  Stream: episode stream_url is a desustream embed page shown in
+//  an iframe (AnimeWatch); mirrors are listed as info + mp4
+//  download links (their content tokens are not resolvable to a
+//  direct URL from the app — do not fake-resolve them).
+// Samehadaku: NO public hosted API exists — all GitHub repos are
+//  localhost-only (LoliKillers/api-samehadaku Heroku dead,
+//  rizalord/samehadaku-api + samehadaku-care no homepage);
+//  samehadaku.mba is JS-gated, v1/v2.samehadaku.how Cloudflare
+//  403 (tested 2026-12-08). NOT usable from the app.
+// Wajik-anime-api (Vercel, wajik45/wajik-anime-api): only /search
+//  works (HTTP 200); home/ongoing/detail/episode all 403
+//  (otakudesu.blog blocks its IP) — used ONLY as search fallback.
+// Sankavollerei (old): HTML bot-check, dead — removed in v1.3.
 // ============================================================
-const SANKA_BASE = 'https://www.sankavollerei.com';
+const OTB_ANIME = 'https://api.otakudesu.natee.my.id/api/v1/anime';
+const WAJIK_SEARCH = 'https://wajik-anime-api.vercel.app/otakudesu/search?q=';
+function normAnimeItem(x) {
+    if (!x) return null;
+    const epNum = x.episode_count || (String(x.current_episode || '').match(/\d+/) || [''])[0];
+    return {
+        animeId: x.slug, slug: x.slug, title: x.title, poster: x.poster || '',
+        score: String(x.rating || '').replace(/^Rating\s*:\s*/i, ''),
+        episodes: epNum ? String(epNum) : '', releaseDay: x.release_day || '',
+        status: String(x.status || '').replace(/^Status\s*:\s*/i, ''),
+    };
+}
+function normAnimeList(arr) {
+    return (Array.isArray(arr) ? arr : []).map(normAnimeItem).filter(Boolean);
+}
 export const anime = {
-    home: () => fetchAPI(`${SANKA_BASE}/anime/home`),
-    schedule: () => fetchAPI(`${SANKA_BASE}/anime/schedule`),
-    ongoing: (page = 1) => fetchAPI(`${SANKA_BASE}/anime/ongoing-anime?page=${page}`),
-    complete: (page = 1) => fetchAPI(`${SANKA_BASE}/anime/complete-anime?page=${page}`),
-    detail: (slug) => fetchAPI(`${SANKA_BASE}/anime/anime/${encodeURIComponent(slug)}`),
-    episode: (slug) => fetchAPI(`${SANKA_BASE}/anime/episode/${encodeURIComponent(slug)}`),
-    search: (keyword) => fetchAPI(`${SANKA_BASE}/anime/search/${encodeURIComponent(keyword)}`),
-    server: (serverId) => fetchAPI(`${SANKA_BASE}/anime/server/${encodeURIComponent(serverId)}`),
-    genre: () => fetchAPI(`${SANKA_BASE}/anime/genre`),
-    genreList: (slug, page = 1) => fetchAPI(`${SANKA_BASE}/anime/genre/${encodeURIComponent(slug)}?page=${page}`),
-    batch: (slug) => fetchAPI(`${SANKA_BASE}/anime/batch/${encodeURIComponent(slug)}`),
-    unlimited: () => fetchAPI(`${SANKA_BASE}/anime/unlimited`),
+    async home() {
+        const d = (await httpJson(`${OTB_ANIME}/home`)).data || {};
+        return { data: { animeList: normAnimeList(d.ongoing_anime), ongoingAnime: normAnimeList(d.ongoing_anime), completeAnime: normAnimeList(d.complete_anime) } };
+    },
+    async ongoing(page = 1) {
+        const d = (await httpJson(`${OTB_ANIME}/ongoing/${page}`)).data || {};
+        return { data: { animeList: normAnimeList(d.ongoingAnimeData), pagination: d.paginationData || null } };
+    },
+    async complete(page = 1) {
+        const d = (await httpJson(`${OTB_ANIME}/complete/${page}`)).data || {};
+        return { data: { animeList: normAnimeList(d.completeAnimeData), pagination: d.paginationData || null } };
+    },
+    async schedule() {
+        const d = (await httpJson(`${OTB_ANIME}/schedule`)).data || [];
+        const days = (Array.isArray(d) ? d : []).map((day) => ({
+            day: day.day,
+            anime_list: (day.anime_list || []).map((a) => ({ title: a.anime_name || a.title || a.slug, slug: a.slug, poster: '' })),
+        }));
+        return { data: days };
+    },
+    async detail(slug) {
+        const d = (await httpJson(`${OTB_ANIME}/detail/${encodeURIComponent(slug)}`)).data || {};
+        return {
+            data: {
+                title: d.title, slug: d.slug, poster: d.poster || '',
+                score: d.rating || '', episodes: String((d.episode_lists || []).length || d.episode_count || ''),
+                type: d.type || '', status: d.status || '',
+                genreList: (d.genres || []).map((g) => ({ title: g.name, genreId: g.slug })),
+                synopsis: { paragraphs: d.synopsis ? [d.synopsis] : [] },
+                episodeList: (d.episode_lists || []).map((e) => ({ episodeId: e.slug, eps: e.episode_number, title: e.episode })),
+                batch: d.batch || null, recommendations: d.recommendations || [],
+            },
+        };
+    },
+    async episode(slug) {
+        const d = (await httpJson(`${OTB_ANIME}/episode/${encodeURIComponent(slug)}`)).data || {};
+        return {
+            data: {
+                title: d.episode || slug, animeId: d.anime?.slug || '',
+                defaultStreamingUrl: d.stream_url || '',
+                mirrors: d.mirrors || [], downloadUrls: d.download_urls || {},
+                hasNextEpisode: !!d.has_next_episode,
+                nextEpisode: d.next_episode ? { episodeId: d.next_episode.slug } : null,
+                hasPrevEpisode: !!d.has_previous_episode,
+                prevEpisode: d.previous_episode ? { episodeId: d.previous_episode.slug } : null,
+            },
+        };
+    },
+    async search(keyword) {
+        try {
+            const d = (await httpJson(`${OTB_ANIME}/search/${encodeURIComponent(keyword)}`)).data;
+            return { data: { animeList: normAnimeList(d) } };
+        } catch (e) {
+            // Fallback: wajik search (the only wajik endpoint that works).
+            const w = await httpJson(`${WAJIK_SEARCH}${encodeURIComponent(keyword)}`);
+            const list = (w?.data?.animeList || []).map((x) => ({
+                animeId: x.animeId, slug: x.animeId, title: x.title, poster: x.poster || '',
+                score: String(x.score || '').replace(/^Rating\s*:\s*/i, ''),
+                status: String(x.status || '').replace(/^Status\s*:\s*/i, ''),
+                episodes: '',
+            }));
+            return { data: { animeList: list } };
+        }
+    },
+    async genre() {
+        const d = (await httpJson(`${OTB_ANIME}/genres`)).data;
+        return { data: Array.isArray(d) ? d : [] };
+    },
+    async genreList(slug, page = 1) {
+        const d = (await httpJson(`${OTB_ANIME}/genres/${encodeURIComponent(slug)}`)).data;
+        return { data: d };
+    },
+    async batch(slug) {
+        const d = (await httpJson(`${OTB_ANIME}/batch/${encodeURIComponent(slug)}`)).data;
+        return { data: d };
+    },
 };
 
 // ============================================================
@@ -796,34 +893,73 @@ const KM_BASE = 'https://komiku.org';
 const kmHeaders = { 'User-Agent': UA_ANDROID, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7' };
 const TIME_RE = /(\d+\s*(menit|jam|hari|minggu|bulan)\s*lalu|baru saja)/i;
 
-// Generic list parser: every <a href="/manga/slug/"> card -> comic item;
-// every <a href="/slug-chapter-N/"> -> latest-chapter item.
+// v1.3 KOMIK BUGFIX (user report 2026-12-08 18:28 WIB):
+//  (a) Cover hitam: parser lama mengambil <img> PERTAMA di dalam <a>
+//      — di komiku.org itu sering placeholder lazy-load (data:image/gif)
+//      atau URL relatif — lalu ContentCard menyembunyikan <img> yang
+//      gagal load sehingga kotaknya hitam polos. Sekarang: hanya URL
+//      gambar asli (thumbnail/mangaku/upload), dijadikan absolut,
+//      placeholder/data: URI dibuang.
+//  (b) Judul hilang di Terbaru: <a> chapter hanya berisi teks
+//      "Chapter 230" — judul komiknya ada di <a> /manga/.../ terpisah.
+//      Sekarang: dua pass — petakan slug manga -> judul dulu, lalu
+//      tiap item chapter mengambil judul dari peta itu (cocokkan
+//      dengan menghapus akhiran "-chapter-N" dari slug chapter).
+function absImg(url, base = KM_BASE) {
+    if (!url) return '';
+    url = String(url).trim();
+    if (!url || url.startsWith('data:') || url.startsWith('blob:')) return '';
+    if (url.startsWith('//')) return 'https:' + url;
+    if (/^https?:\/\//i.test(url)) return url;
+    return base.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
+}
+function pickKomikImg(inner) {
+    const imgs = [...inner.matchAll(/<img\b[^>]*(?:data-src|src)="([^"]+)"/gi)].map((m) => m[1]);
+    const good = imgs.map((u) => absImg(u)).filter((u) => u && !/asset\/img|promo|logo|placeholder|lazy|loading\.gif|komikuplus|spinner/i.test(u));
+    return good.find((u) => /thumbnail|mangaku|\/upload|manga_img|manga_thumbnail/i.test(u)) || good[0] || '';
+}
+function titleFromSlug(slug) {
+    return String(slug || '').replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).trim();
+}
 function parseKomikList(html) {
-    const items = [], seen = new Set();
+    const anchors = [];
     const re = /<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
     let m;
-    while ((m = re.exec(html)) !== null) {
-        const href = m[1], inner = m[2] || '';
-        const text = decodeEnt(stripTags(inner));
+    while ((m = re.exec(html)) !== null) anchors.push({ href: m[1], inner: m[2] || '' });
+    // Pass 1: manga slug -> title (from /manga/<slug>/ anchors).
+    const titleBySlug = {};
+    for (const a of anchors) {
+        const mangaM = a.href.match(/\/manga\/([^/?#]+)\/?$/);
+        if (!mangaM) continue;
+        const text = decodeEnt(stripTags(a.inner));
+        const title = text.replace(/\b(Manga|Manhwa|Manhua)\b/gi, '').replace(/Status:.*$/i, '').trim();
+        if (title && !titleBySlug[mangaM[1]]) titleBySlug[mangaM[1]] = title;
+    }
+    // Pass 2: build items.
+    const items = [], seen = new Set();
+    for (const a of anchors) {
+        const text = decodeEnt(stripTags(a.inner));
         if (!text) continue;
-        const imgM = inner.match(/<img\b[^>]*(?:data-src|src)="([^"]+)"/i);
-        const img = imgM ? imgM[1] : '';
+        const img = pickKomikImg(a.inner);
         const typeM = text.match(/\b(Manga|Manhwa|Manhua)\b/i);
-        const timeM = inner.match(TIME_RE) || text.match(TIME_RE);
-        const mangaM = href.match(/\/manga\/([^/?#]+)\/?$/);
+        const timeM = a.inner.match(TIME_RE) || text.match(TIME_RE);
+        const mangaM = a.href.match(/\/manga\/([^/?#]+)\/?$/);
         if (mangaM) {
             const slug = mangaM[1];
             if (seen.has('m:' + slug)) continue; seen.add('m:' + slug);
-            const title = decodeEnt(text.replace(/\b(Manga|Manhwa|Manhua)\b/gi, '').replace(/Status:.*$/i, '').trim()) || slug;
+            const title = titleBySlug[slug] || titleFromSlug(slug);
             items.push({ kind: 'comic', slug, title, image: img, type: typeM ? typeM[1] : '', updated: timeM ? timeM[0] : '' });
             continue;
         }
-        const chM = href.match(/\/([^/?#]*-chapter-[0-9][^/?#]*)\/?$/i);
+        const chM = a.href.match(/\/([^/?#]*-chapter-[0-9][^/?#]*)\/?$/i);
         if (chM) {
             const chSlug = chM[1];
             if (seen.has('c:' + chSlug)) continue; seen.add('c:' + chSlug);
             const numM = chSlug.match(/chapter-([0-9]+(?:\.[0-9]+)?)/i);
-            items.push({ kind: 'chapter', slug: chSlug, title: decodeEnt(text.replace(/^Baca\s+/i, '').trim()) || chSlug, image: img, chapter: numM ? numM[1] : '', updated: timeM ? timeM[0] : '' });
+            // Comic slug = chapter slug minus the "-chapter-N" tail.
+            const comicSlug = chSlug.replace(/-chapter-[0-9]+(?:\.[0-9]+)?$/i, '');
+            const title = titleBySlug[comicSlug] || titleFromSlug(comicSlug);
+            items.push({ kind: 'chapter', slug: chSlug, comicSlug, title, image: img, chapter: numM ? numM[1] : '', updated: timeM ? timeM[0] : '' });
         }
     }
     return items;
@@ -838,7 +974,12 @@ function parseKomikDetail(html, slug) {
     const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
     const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     let title = h1 ? decodeEnt(stripTags(h1[1])) : (titleTag ? decodeEnt(stripTags(titleTag[1])).replace(/\s*-\s*Komiku.*$/i, '') : slug);
-    const imgM = html.match(/<img\b[^>]*(?:data-src|src)="([^"]+)"[^>]*>/i);
+    // v1.3: cover = thumbnail komiknya, bukan <img> pertama di halaman
+    // (itu biasanya logo/header situs). Pilih kandidat thumbnail lalu
+    // jadikan absolut; abaikan logo/asset/promo.
+    const imgCandidates = [...html.matchAll(/<img\b[^>]*(?:data-src|src)="([^"]+)"[^>]*>/gi)].map((x) => absImg(x[1])).filter((u) => u && !/asset\/img|promo|logo|komikuplus/i.test(u));
+    const coverImg = imgCandidates.find((u) => /manga_thumbnail|thumbnail|mangaku|\/upload/i.test(u)) || imgCandidates[0] || '';
+    const imgM = coverImg ? [coverImg, coverImg] : null;
     const synM = html.match(/Sinopsis<\/h[23]>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/i) || html.match(/<div[^>]*class="[^"]*desc[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
     const info = {};
     const trRe = /<tr[^>]*>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<\/tr>/gi;
@@ -878,7 +1019,8 @@ function parseKomikChapterImages(html) {
     const re = /<img\b[^>]*(?:data-src|src)="([^"]+)"[^>]*>/gi;
     let m;
     while ((m = re.exec(html)) !== null) {
-        const src = m[1];
+        const src = absImg(m[1]);
+        if (!src) continue;
         if (!/\.(webp|jpe?g|png)(\?|#|$)/i.test(src)) continue;
         if (/asset\/img|promo|logo|komikuplus/i.test(src)) continue;
         if (!/mangaku|komiku|\/upload/i.test(src)) continue;
@@ -931,19 +1073,93 @@ export const komikku = {
         return imgs;
     },
 };
+// ---------- Komikku via JSON API (otakudesu-be comic endpoints) ----------
+// v1.3: sumber komik TETAP hanya Komikku (keputusan user) — API ini
+// datanya juga dari Komikku (README otakudesu-be: Comic source =
+// Komiku, COMIC_BASE_URL default https://komiku.org), tapi dalam
+// bentuk JSON terstruktur: poster absolut (thumbnail.komiku.org),
+// judul komik + latest_chapter{title, slug, chapter_number} yang
+// terpisah — inilah yang memperbaiki kedua bug v1.2 secara tuntas:
+// cover tidak lagi hitam (URL absolut, bukan placeholder/relatif)
+// dan item Terbaru membawa JUDUL komiknya, bukan cuma "Chapter 230".
+// Verified LIVE 2026-12-08 18:40 WIB: /comic/home,
+// /comic/browse, /comic/black-clover-indonesia dan
+// /comic/black-clover-indonesia/chapter/393 semua HTTP 200.
+// Kalau API JSON ini gagal, fallback ke parser HTML langsung
+// (komikku) di bawah — sumbernya tetap Komikku, bukan sumber lain.
+const OTB_COMIC = 'https://api.otakudesu.natee.my.id/api/v1/comic';
+async function kmJson(path) {
+    const d = await httpJson(`${OTB_COMIC}${path}`);
+    if (d && d.error) throw new Error(d.error);
+    return d.data;
+}
+function kmComicItem(x) {
+    return { kind: 'comic', slug: x.slug, title: x.title, image: x.poster || '', type: x.type || '', updated: '' };
+}
+function kmChapterItem(x) {
+    const lc = x.latest_chapter || {};
+    return { kind: 'chapter', slug: lc.slug || '', comicSlug: x.slug, title: x.title, image: x.poster || '', type: x.type || '', chapter: lc.chapter_number != null ? String(lc.chapter_number) : '', updated: lc.released_at || '' };
+}
+const komikkuApi = {
+    async latest() {
+        const d = await kmJson('/home');
+        return (d.latest_manga || []).map(kmChapterItem).filter((x) => x.slug);
+    },
+    async popular() {
+        const d = await kmJson('/home');
+        const seen = new Set(); const out = [];
+        for (const x of [...(d.popular_manga || []), ...(d.trending_manga || [])]) {
+            if (!x.slug || seen.has(x.slug)) continue; seen.add(x.slug);
+            out.push(kmComicItem(x));
+        }
+        return out;
+    },
+    async list(type = '', page = 1) {
+        const q = new URLSearchParams({ sort: 'latest', page: String(page) });
+        if (type) q.set('type', type);
+        const d = await kmJson(`/browse?${q.toString()}`);
+        return (d.comics || []).map(kmComicItem);
+    },
+    async search(q) {
+        const d = await kmJson(`/browse?q=${encodeURIComponent(q)}`);
+        return (d.comics || []).map(kmComicItem);
+    },
+    async detail(slug) {
+        const d = await kmJson(`/${encodeURIComponent(slug)}`);
+        return {
+            slug: d.slug, title: d.title, image: d.poster || '',
+            description: d.synopsis || '', type: d.type || '', status: d.status || '',
+            author: d.author || '', genres: (d.genres || []).map((g) => g.name || g),
+            chapters: (d.chapters || []).map((c) => ({ title: c.title, slug: c.slug, date: c.released_at || '' })),
+        };
+    },
+    async chapterImages(chapterSlug) {
+        const m = String(chapterSlug).match(/^(.*)-chapter-([0-9]+(?:\.[0-9]+)?)$/i);
+        if (!m) throw new Error('Format chapter tidak dikenal: ' + chapterSlug);
+        const d = await kmJson(`/${encodeURIComponent(m[1])}/chapter/${m[2]}`);
+        const imgs = (d.images || []).filter(Boolean);
+        if (!imgs.length) throw new Error('Gambar chapter tidak ditemukan.');
+        return imgs;
+    },
+};
+// Try the JSON client first; fall back to direct komiku.org HTML parsing.
+async function kmTry(apiFn, htmlFn) {
+    try { return await apiFn(); } catch (e) { return await htmlFn(); }
+}
 export const KOMIK_SOURCES = [
     { id: 'komikku', label: 'Komikku', base: KM_BASE, note: 'Update harian • manga + manhwa + manhua' },
 ];
 // Unified komik client used by the views (source passed explicitly).
+// v1.3: JSON (otakudesu-be = data Komikku) first, HTML fallback.
 export const komik = {
-    client(/* source — only komikku in v2 */) { return komikku; },
-    latest: (source = 'komikku') => komik.client(source).latest(),
-    popular: (source = 'komikku') => komik.client(source).popular(),
-    list: (source = 'komikku', type = '', page = 1) => komik.client(source).list(type, page),
-    search: (source = 'komikku', q) => komik.client(source).search(q),
-    detail: (source = 'komikku', slug) => komik.client(source).detail(slug),
-    chapters: async (source = 'komikku', slug) => (await komik.client(source).detail(slug)).chapters || [],
-    getImages: (source = 'komikku', chapterSlug) => komik.client(source).chapterImages(chapterSlug),
+    client(/* source — only komikku in v2/v1.3 */) { return komikku; },
+    latest: (source = 'komikku') => kmTry(() => komikkuApi.latest(), () => komikku.latest()),
+    popular: (source = 'komikku') => kmTry(() => komikkuApi.popular(), () => komikku.popular()),
+    list: (source = 'komikku', type = '', page = 1) => kmTry(() => komikkuApi.list(type, page), () => komikku.list(type, page)),
+    search: (source = 'komikku', q) => kmTry(() => komikkuApi.search(q), () => komikku.search(q)),
+    detail: (source = 'komikku', slug) => kmTry(() => komikkuApi.detail(slug), () => komikku.detail(slug)),
+    chapters: async (source = 'komikku', slug) => (await komik.detail(source, slug)).chapters || [],
+    getImages: (source = 'komikku', chapterSlug) => kmTry(() => komikkuApi.chapterImages(chapterSlug), () => komikku.chapterImages(chapterSlug)),
 };
 
 // Legacy helper (kept for compatibility with older views)
@@ -967,7 +1183,7 @@ export async function getAllDramas(page = 1) {
 }
 
 // Test-only export of the komik HTML parsers (used by the Node test harness).
-export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection };
+export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList };
 
 export default {
     dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort,
@@ -975,3 +1191,4 @@ export default {
     apishort, dramabosLive, dramaapi, settings, DRAMA_SOURCES,
     anime, komik, komikku, KOMIK_SOURCES, getAllDramas,
 };
+
