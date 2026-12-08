@@ -43,7 +43,7 @@
           <router-link
             v-for="ep in sortedEpisodes"
             :key="ep.episodeId"
-            :to="`/watch/anime/${ep.episodeId}`"
+            :to="`/watch/anime/${encodeURIComponent(ep.episodeId)}`"
             class="episode-btn"
           >
             {{ ep.eps }}
@@ -57,7 +57,7 @@
       <!-- Play Button -->
       <div class="action-bar" v-if="data.episodeList?.length">
         <router-link 
-          :to="`/watch/anime/${sortedEpisodes[0]?.episodeId}`" 
+          :to="`/watch/anime/${encodeURIComponent(sortedEpisodes[0]?.episodeId)}`" 
           class="play-btn"
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
@@ -73,7 +73,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
-import { anime } from '../api';
+import { anime, oploverz, anichin } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
@@ -96,7 +96,11 @@ const loadData = async () => {
   error.value = '';
 
   try {
-    const res = await anime.detail(id);
+    // ID ber-prefix sumber ("oploverz:" / "anichin:") -> client sumber itu.
+    let res;
+    if (id.startsWith('oploverz:')) res = await oploverz.detail(id);
+    else if (id.startsWith('anichin:')) res = await anichin.detail(id);
+    else res = await anime.detail(id);
     data.value = res?.data || res;
   } catch (e) {
     error.value = 'Gagal memuat detail anime.';
@@ -259,3 +263,4 @@ onMounted(loadData);
   text-decoration: none;
 }
 </style>
+
