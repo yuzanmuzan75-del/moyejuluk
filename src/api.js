@@ -1,4 +1,4 @@
-// Moyejuluk v2.4 API layer — DramaFren (drama) + anime + komik.
+// Moyejuluk v2.5 API layer — NunoDrama (drama) + anime + komik.
 // Drama: SEMUA sumber lama dihapus v2.4 (GoodShort, DramaBox, FlickReels,
 // ShortMax, ReelShort, FreeReels, NunoDrama) — tidak ada yang full.
 // Free-only: no paid APIs, no hardcoded keys, no trial keys.
@@ -184,146 +184,201 @@ export function md5Hex(input) {
 }
 
 // ============================================================
-// DRAMA — v2.4: SATU-SATUNYA sumber = DramaFren v2 (v2.dramafren.org).
-// Semua sumber drama lama DIHAPUS 2026-12-09 (GoodShort, DramaBox,
-// FlickReels, ShortMax, ReelShort, FreeReels, NunoDrama): tidak ada
-// satu pun yang bisa diputar full — episode gratis cuma ~7-9 per judul,
-// sisanya terkunci di server (paid chapters tidak dapat URL video).
-// Kandidat lain yang DITOLAK (bukti live di progress.md):
-// - dramabos-api: key-gated (free 1.000 req/bln), episode tetap locked,
-//   endpoint unlock = bypass paywall.
-// - Anichin API / Dracin API (api.anichin.bio, Medium @afridahardhi):
-//   agregator 15 platform, TAPI trial cuma FREE 1 HARI (badge README),
-//   key trial TRIAL-ANICHIN-2026 sudah mati (401), episode tetap locked
-//   (DramaBox 42000037524: ep 1-8 gratis, ep 9+ locked tanpa URL).
-// - dracindrama/nontondramapendek: PoW ticket + segmen terenkripsi.
-// - NunoDrama: 403 anti-scraping.
-// DramaFren v2 — VERIFIED LIVE 2026-12-09 (probe5/13/14):
-// - Situs WordPress publik, plugin moviestream-dramabox (frontend.js
-//   v1.0.9). Player-nya sendiri memanggil POST admin-ajax.php
-//   action=msdb_playlist — panggilan yang sama dipakai aplikasi ini,
-//   tanpa login, tanpa key, tanpa PoW.
-// - Playlist mengembalikan SEMUA episode dengan MP4 standar
-//   (540/720/1080, hwztakavideoto.dramaboxdb.com, video/mp4,
-//   Range 206, ftypisom): 50/50 (42000038492, 42000038808),
-//   50/50 (42000036913).
-// - Katalog ?msdb_catalog=1&msdb_page=N: 24 judul/halaman, maks 84
-//   halaman = 2.004 judul (scan penuh 2026-12-09).
-// - CATATAN JUJUR: lang=id TIDAK melokalkan konten — audio + subtitle
-//   bakar berbahasa INGGRIS (frame dicek ffmpeg: "The Moretti heir
-//   isn't theirs to choose."). Katalog 0 judul berbahasa Indonesia.
-//   Edisi Indonesianya (dramafren.co/id/) terhalang Cloudflare dari VM.
-//   Jadi v2.4: drama full + gratis + standar, tapi subtitle Inggris.
+// DRAMA — v2.5: SATU-SATUNYA sumber = NunoDrama (nunodrama.my.id).
+// Web app agregator 89+ platform drama pendek, 100% GRATIS, sub/dub
+// Indonesia — struktur aplikasi meniru situsnya: satu sumber
+// NunoDrama + pemilih platform (default ShortMax) + katalog lengkap.
+// Semua sumber drama lama DIHAPUS v2.4 (GoodShort, DramaBox,
+// FlickReels, ShortMax, ReelShort, FreeReels langsung + DramaFren
+// v2 Inggris) — diganti SATU sumber ini, sesuai keputusan user
+// 2026-12-09: "SATU saja, NunoDrama — di situsnya bisa pilih dari
+// berbagai situs, ada semua dan gratis."
+//
+// Cara kerja (TANPA key/login/bayar — tanpa dekripsi/bypass):
+// - Katalog/detail/cari: halaman HTML publik situs (/?p=XX,
+//   /search/XX?q=, /detail/XX/{id}) — diparse regex, seperti
+//   Anichin (scrape anichin.moe) untuk anime. JSON API situs
+//   (/api/home|search|section) 403 dari VM (anti-bot, Turnstile) —
+//   TIDAK dipakai.
+// - Pemutaran: pemutar RESMI situs di WebView dalam aplikasi
+//   (NunoPlayerActivity, navigasi top-level — bukan iframe, CSP
+//   frame-ancestors situs memblokir framing). Situs yang memutar
+//   videonya sendiri (segmen terenkripsi di sisi mereka); aplikasi
+//   TIDAK menyentuh segmen / TIDAK mendekripsi. Mencoba memutar
+//   langsung via hls.js SUDAH terbukti gagal (fragParsingError,
+//   v2.0-v2.1) — jangan diulang.
+// - Episode: SEMUA episode yang terdaftar di situs bisa diputar
+//   gratis di pemutar resminya (terverifikasi live 2026-12-09:
+//   ShortMax 16286 = 73 eps, 63375 = 25 eps; DramaBox 41000116901
+//   = 74 eps; Melolo 7714620555600596021 = 66 eps; GoodShort
+//   31000888236 = 75 eps; FlickReels 5672 = 94 eps; FreeReels
+//   aaVvWwwMw7 = 45 eps; ReelShort 6aec245bbd7efc6e70044f03 = 51
+//   eps; NetShort 2074744811720429569 = 63 eps; DramaVerse 1004771
+//   = 61 eps; PineDrama 7686790784766481409 = 60 eps).
+// - Platform: kode 2 digit di URL situs (?p=05, /detail/05/{id},
+//   /watch/05/{id}?ep=N). ID judul bisa numerik panjang, hash
+//   heksadesimal, atau kode alfanumerik — parser memakai
+//   ([^"?&/]+), bukan (\d+).
+// - YANG TIDAK DIPAKAI: platform dewasa (cats mengandung 'adult'),
+//   platform VIP/terkunci (cats mengandung 'vip' — "Platform
+//   Khusus", di balik gerbang kata sandi situs), dan yang sedang
+//   maintenance (data-maintenance="1"). Filter di
+//   isNunoPlatformUsable.
 // ============================================================
-const DF_BASE = 'https://v2.dramafren.org';
-const DF_AJAX = DF_BASE + '/wp-admin/admin-ajax.php';
-const DF_HEADERS = {
-    'User-Agent': UA_ANDROID,
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-};
+const NUNO_BASE = 'https://nunodrama.my.id';
+const nunoHeaders = { 'User-Agent': UA_ANDROID, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'id-ID,id;q=0.9' };
 
-function dfDecode(s) {
-    return String(s || '').replace(/&amp;/g, '&').replace(/&#038;/g, '&').replace(/&#039;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+// Platform yang TERVERIFIKASI LIVE 2026-12-09 (home + detail full +
+// watch #player) — tampil sebagai tab utama di menu Drama.
+// Default: '05' ShortMax (seperti situsnya: "Platform aktif: ShortMax").
+export const NUNO_PLATFORMS = [
+    { code: '05', slug: 'shortmax', name: 'ShortMax' },
+    { code: '02', slug: 'dramabox', name: 'DramaBox' },
+    { code: '03', slug: 'reeltales', name: 'ReelShort' },
+    { code: '04', slug: 'netshort', name: 'NetShort' },
+    { code: '06', slug: 'melolo', name: 'Melolo' },
+    { code: '07', slug: 'dramaverse', name: 'DramaVerse' },
+    { code: '08', slug: 'pinewave', name: 'PineDrama' },
+    { code: '11', slug: 'goodshort', name: 'GoodShort' },
+    { code: '34', slug: 'flickreels', name: 'FlickReels' },
+    { code: '35', slug: 'freereels', name: 'FreeReels' },
+];
+export function nunoPlatformName(code) {
+    const p = NUNO_PLATFORMS.find((x) => x.code === String(code || ''));
+    return p ? p.name : ('Platform ' + String(code || ''));
 }
-function dfParseCards(html) {
-    const out = [];
-    const cards = String(html || '').match(/<article class="msdb-card">[\s\S]*?<\/article>/g) || [];
-    for (const c of cards) {
-        const idM = c.match(/msdb_book=(\d+)/);
-        const imgM = c.match(/<img[^>]+src="([^"]+)"/);
-        const epM = c.match(/<span class="msdb-badge">(\d+)\s*episodes?<\/span>/);
-        const tM = c.match(/<h2>([^<]+)<\/h2>/);
-        const gM = c.match(/<\/a>\s*<p>([^<]+)<\/p>/);
-        if (!idM || !tM) continue;
-        out.push({
-            id: idM[1],
-            title: dfDecode(tM[1]),
-            cover: imgM ? imgM[1].replace(/&amp;/g, '&') : '',
-            episodes: epM ? Number(epM[1]) : 0,
-            genres: gM ? dfDecode(gM[1]).split(/\s*·\s*/).filter(Boolean) : [],
+
+function parseNunoCards(html, code = '05') {
+    const out = []; const seen = new Set();
+    const re = new RegExp(`<a[^>]+href="/detail/${code}/([^"?&/]+)[^"]*"[^>]*>([\\s\\S]*?)</a>`, 'gi');
+    let m;
+    while ((m = re.exec(html || '')) !== null) {
+        const id = m[1]; const inner = m[2];
+        if (seen.has(id)) continue; seen.add(id);
+        const img = (inner.match(/<img[^>]+src="([^"]+)"/i) || [])[1] || '';
+        const title = decodeEnt(stripTags((inner.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1] || (inner.match(/alt="([^"]+)"/i) || [])[1] || ''));
+        const epM = inner.match(/(\d+)\s*EP\b/i);
+        if (title) out.push({
+            id, bookId: id, title,
+            cover: img.replace(/&amp;/g, '&'),
+            synopsis: '', episodes: epM ? Number(epM[1]) : 0,
+            _source: 'nunodrama',
         });
     }
     return out;
 }
+function parseNunoDetail(html, code, bookId) {
+    const h = html || '';
+    const title = decodeEnt(stripTags((h.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1] || ''));
+    const cover = (h.match(/<meta property="og:image" content="([^"]+)"/i) || [])[1] || '';
+    let syn = '';
+    const si = h.indexOf('Sinopsis');
+    if (si >= 0) {
+        syn = decodeEnt(stripTags(h.slice(si, si + 1500)).replace(/^Sinopsis\s*/i, '').trim());
+        const cutAt = syn.search(/\s+(Daftar Episode|Episode\s*\d|Pilih Episode)\s*$/i);
+        syn = (cutAt > 60 ? syn.slice(0, cutAt) : syn.slice(0, 500)).trim();
+    }
+    const eps = []; const seen = new Set();
+    const epRe = new RegExp(`href="/watch/${code}/[^"?]+\\?ep=(\\d+)`, 'gi');
+    let m;
+    while ((m = epRe.exec(h)) !== null) {
+        const n = Number(m[1]);
+        if (!seen.has(n)) { seen.add(n); eps.push({ episode: n, chapterIndex: n - 1, chapterId: String(n), title: `Episode ${n}` }); }
+    }
+    eps.sort((a, b) => a.episode - b.episode);
+    return { id: String(bookId), bookId: String(bookId), title, cover, synopsis: syn, episodes: eps, chapterCount: eps.length };
+}
+// Daftar SEMUA platform situs (89+) — dari tombol data-platform-link
+// di halaman utama situs. Dipakai pemilih "Semua (89+)".
+function parseNunoPlatforms(html) {
+    const out = []; const seen = new Set();
+    const re = /<button[^>]*data-platform-link[^>]*>/gi;
+    let m;
+    while ((m = re.exec(html || '')) !== null) {
+        const tag = m[0];
+        const slug = (tag.match(/data-slug="([^"]+)"/) || [])[1] || '';
+        const code = (tag.match(/data-code="(\d+)"/) || [])[1] || '';
+        const name = (tag.match(/data-name="([^"]+)"/) || [])[1] || '';
+        const maint = (tag.match(/data-maintenance="(\d+)"/) || [])[1] || '';
+        const cats = (tag.match(/data-cats="([^"]*)"/) || [])[1] || '';
+        if (!code || !name || seen.has(code)) continue; seen.add(code);
+        out.push({ code, slug, name, maintenance: maint === '1', cats });
+    }
+    return out;
+}
+// Platform yang BOLEH dipakai: bukan dewasa, bukan VIP/terkunci,
+// bukan sedang maintenance.
+function isNunoPlatformUsable(p) {
+    if (!p || !p.code || !p.name) return false;
+    if (p.maintenance) return false;
+    const cats = String(p.cats || '').toLowerCase();
+    if (cats.includes('adult')) return false;
+    if (cats.includes('vip')) return false;
+    return true;
+}
 
-export const dramafren = {
-    // Katalog: 24 judul/halaman, halaman 1..84 (2.004 judul).
-    async catalog(page = 1) {
-        const html = await httpText(`${DF_BASE}/?msdb_catalog=1&msdb_page=${page}`, { headers: DF_HEADERS });
-        const items = dfParseCards(html);
-        return { items, hasMore: items.length >= 24 };
+export const nunodrama = {
+    // For You — 20 kartu (halaman HTML hanya 1 halaman; paginasi
+    // daftar lewat browse/search di bawah).
+    async home(platform = '05') {
+        const html = await httpText(`${NUNO_BASE}/?p=${platform}`, { headers: nunoHeaders });
+        return parseNunoCards(html, platform);
     },
-    // Situs tidak punya pencarian server (msdb_search -> 400 "0");
-    // cari di sisi klien dengan memindai halaman katalog (6 halaman
-    // paralel per panggilan). Mengembalikan nextPage untuk lanjut.
-    async search(q, startPage = 1, { batch = 6, maxResults = 60 } = {}) {
-        const needle = String(q || '').trim().toLowerCase();
-        if (!needle) return { items: [], nextPage: null, hasMore: false };
-        const pages = [];
-        for (let p = startPage; p < startPage + batch && p <= 84; p++) pages.push(p);
-        const { items: results } = await prefetchPages((p) => this.catalog(p), pages, (it) => it.id);
-        const items = results.filter((it) => it.title.toLowerCase().includes(needle));
-        const scannedAll = startPage + batch > 84;
-        return {
-            items: items.slice(0, maxResults),
-            nextPage: scannedAll ? null : startPage + batch,
-            hasMore: !scannedAll,
-        };
+    // Katalog lengkap via cari 'a' — 20/halaman, paginasi nyata
+    // (?page=N, p1/p2 overlap 0, terverifikasi 2026-12-08/09).
+    async browse(page = 1, platform = '05') { return this.search('a', page, platform); },
+    // Cari — 20/halaman, paginasi nyata (?page=N).
+    async search(q, page = 1, platform = '05') {
+        const p = Math.max(1, Number(page) || 1);
+        const html = await httpText(`${NUNO_BASE}/search/${platform}?q=${encodeURIComponent(q)}${p > 1 ? `&page=${p}` : ''}`, { headers: nunoHeaders });
+        return parseNunoCards(html, platform);
     },
-    // Detail dari halaman ?msdb_book=<id>&msdb_lang=en + playlist
-    // (playlist = daftar episode otoritatif).
-    async detail(bookId) {
-        const html = await httpText(`${DF_BASE}/?msdb_book=${bookId}&msdb_lang=en`, { headers: DF_HEADERS });
-        const titleM = html.match(/<title>([^<]+?)\s*[–—-]\s*DramaFren<\/title>/i) || html.match(/<h1[^>]*>([^<]+)<\/h1>/);
-        const synM = html.match(/<div class="msdb-synopsis">\s*<p>([\s\S]*?)<\/p>/);
-        const coverM = html.match(/<div class="msdb-detail-poster">\s*<img[^>]+src="([^"]+)"/) || html.match(/<img[^>]+src="(https:\/\/[a-z0-9]*chapter\.dramaboxdb\.com[^"]+)"/);
-        const epM = html.match(/(\d+)\s*EPISODES/i);
-        const tagsM = html.match(/<div class="msdb-tags">([\s\S]*?)<\/div>/);
-        const tags = tagsM ? [...tagsM[1].matchAll(/<span>([^<]+)<\/span>/g)].map((m) => dfDecode(m[1])) : [];
-        const pl = await this.playlist(bookId);
-        return {
-            id: String(bookId),
-            title: titleM ? dfDecode(titleM[1]) : `Drama ${bookId}`,
-            cover: coverM ? coverM[1].replace(/&amp;/g, '&') : '',
-            synopsis: synM ? stripTags(synM[1]).trim() : '',
-            genres: tags,
-            episodes: pl.episodes.length || (epM ? Number(epM[1]) : 0),
-            totalEpisodes: pl.episodes.length || (epM ? Number(epM[1]) : 0),
-            playlist: pl.episodes,
-        };
+    async detail(platform, bookId) {
+        const html = await httpText(`${NUNO_BASE}/detail/${platform}/${encodeURIComponent(bookId)}`, { headers: nunoHeaders });
+        const d = parseNunoDetail(html, platform, bookId);
+        if (!d.title && !d.episodes.length) throw new Error('Detail NunoDrama tidak ditemukan');
+        return d;
     },
-    // Playlist: panggilan yang sama dengan player situs sendiri.
-    // POST admin-ajax.php {action: msdb_playlist, book, chapter: '', lang: 'en'}
-    // -> {success, data: {episodes: [{id, name, sources: {540,720,1080}}]}}
-    async playlist(bookId) {
-        const body = new URLSearchParams({ action: 'msdb_playlist', book: String(bookId), chapter: '', lang: 'en' }).toString();
-        const json = await httpJson(DF_AJAX, {
-            method: 'POST',
-            headers: { ...DF_HEADERS, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', Referer: `${DF_BASE}/?msdb_book=${bookId}&msdb_lang=en` },
-            body,
-        });
-        const eps = (json && json.data && json.data.episodes) || [];
-        return {
-            episodes: eps.map((e, i) => ({
-                id: String(e.id || i + 1),
-                name: e.name || `Episode ${i + 1}`,
-                index: i + 1,
-                sources: e.sources || {},
-            })),
-        };
-    },
-    // Pilih kualitas: 720p default, fallback 1080/540.
-    streamUrl(episode) {
-        const s = (episode && episode.sources) || {};
-        return s['720'] || s['1080'] || s['540'] || s.auto || '';
+    // Semua platform situs yang bisa dipakai (89+ di situs, setelah
+    // filter dewasa/VIP/maintenance) — untuk pemilih "Semua (89+)".
+    async platforms() {
+        const html = await httpText(`${NUNO_BASE}/?p=05`, { headers: nunoHeaders });
+        return parseNunoPlatforms(html).filter(isNunoPlatformUsable);
     },
 };
 
-export const DRAMA_SOURCES = [
-    { id: 'dramafren', label: 'DramaFren', live: true, note: 'Full episode • gratis, tanpa key • subtitle Inggris' },
-];
+// URL halaman pemutar resmi NunoDrama — dibuka di WebView dalam
+// aplikasi (NunoPlayerActivity via plugin lokal InAppWebView) supaya
+// pemutar resmi situs yang memutar videonya sendiri. BUKAN iframe:
+// halaman itu mengirim CSP frame-ancestors 'self', jadi iframe dari
+// aplikasi (origin https://localhost) diblokir. Hanya dipakai untuk
+// episode yang terdaftar di situs (semuanya gratis di pemutar resmi).
+export function nunoWatchUrl(platform, bookId, ep) {
+    return `https://nunodrama.my.id/watch/${platform}/${encodeURIComponent(String(bookId || ''))}?ep=${Math.max(1, Number(ep) || 1)}`;
+}
+// Pola URL episode untuk slide di NunoPlayerActivity:
+// {platform} = kode platform, {id} = id judul, {ep} = nomor episode.
+export function nunoUrlTemplate(platform) {
+    return `https://nunodrama.my.id/watch/${platform}/{id}?ep={ep}`;
+}
 
+// v2.5: "Lanjutkan Menonton" (seperti situsnya) — riwayat tonton
+// lokal di HP (localStorage), maks 10 judul terakhir.
+const CONTINUE_KEY = 'moyejuluk_continue_v1';
+export function getContinueWatching() {
+    try { return JSON.parse(localStorage.getItem(CONTINUE_KEY) || '[]'); } catch { return []; }
+}
+export function saveContinueWatching(entry) {
+    try {
+        const list = getContinueWatching().filter((x) => !(x.platform === entry.platform && String(x.id) === String(entry.id)));
+        list.unshift({ ...entry, ts: Date.now() });
+        localStorage.setItem(CONTINUE_KEY, JSON.stringify(list.slice(0, 10)));
+    } catch { /* abaikan — riwayat bukan fitur kritis */ }
+}
+
+export const DRAMA_SOURCES = [
+    { id: 'nunodrama', label: 'NunoDrama', live: true, note: 'ShortMax + 89+ platform • gratis, tanpa key • sub/dub Indo' },
+];
 // ============================================================
 // ANIME — Otakudesu via otakudesu-be (rizkyhaksono/otakudesu-be, MIT)
 // Hosted JSON API, no key, no login, subtitle Indonesia.
@@ -1315,10 +1370,11 @@ export const komik = {
 
 
 // Test-only export of the komik HTML parsers (used by the Node test harness).
-export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList, parseAnichinCards, parseAnichinDetail, parseAnichinEpisode, aniDecodeEmbed, aniSlugFromHref, opSlugFromHref, aniCardsToList, aniHasNextPage, aniServerRank, parseAnichinGenres, otbMirrorRank, parseKiDetail, parseKiChapterImages, parseKiPopular, kiNorm };
+export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList, parseAnichinCards, parseAnichinDetail, parseAnichinEpisode, aniDecodeEmbed, aniSlugFromHref, opSlugFromHref, aniCardsToList, aniHasNextPage, aniServerRank, parseAnichinGenres, otbMirrorRank, parseKiDetail, parseKiChapterImages, parseKiPopular, kiNorm, parseNunoCards, parseNunoDetail, parseNunoPlatforms, isNunoPlatformUsable };
 
 export default {
-    dramafren,
+    nunodrama, NUNO_PLATFORMS, nunoPlatformName, nunoWatchUrl, nunoUrlTemplate,
+    getContinueWatching, saveContinueWatching,
     prefetchPages, DRAMA_SOURCES,
     anime, oploverz, anichin, komik, komikku, komikindo, KOMIK_SOURCES,
 };
