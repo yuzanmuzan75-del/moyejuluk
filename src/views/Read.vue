@@ -33,11 +33,17 @@
     </div>
 
     <!-- Reader -->
-    <div 
+    <!-- v1.5c: geser untuk pindah chapter — HANYA di ujung scroll, supaya
+         geser biasa tetap scroll halaman seperti biasa (lihat onTouchEnd).
+         Atas di ujung bawah = chapter berikut; bawah di ujung atas = kembali. -->
+    <div
       v-else
       class="reader-content"
       @click="toggleUI"
+      @touchstart="onTouchStart"
+      @touchend="onTouchEnd"
     >
+      <p class="swipe-hint swipe-hint-top">Geser ke bawah di awal chapter untuk kembali ke chapter sebelumnya</p>
       <div class="images-container">
         <img
           v-for="(img, index) in images"
@@ -50,7 +56,11 @@
           @load="onImageLoad(index)"
         />
       </div>
+      <p class="swipe-hint swipe-hint-bottom">Geser ke atas di akhir chapter untuk lanjut ke chapter berikutnya</p>
     </div>
+
+    <!-- Toast pindah chapter / mentok -->
+    <div v-if="swipeToast" class="swipe-toast">{{ swipeToast }}</div>
 
     <!-- Footer Navigation -->
     <footer class="reader-footer" :class="{ hidden: !showUI }">
@@ -117,6 +127,55 @@ const error = ref('');
 const showUI = ref(true);
 const currentPage = ref(1);
 
+// v1.5c: navigasi geser antar chapter (konsisten dengan drama/anime:
+// geser ATAS = maju, geser BAWAH = mundur). Pembaca komik adalah scroll
+// vertikal kontinyu — jadi geser biasa HARUS tetap scroll. Pindah chapter
+// hanya terpicu saat halaman sudah mentok di ujung scroll: geser ke atas
+// saat sudah di ujung bawah -> chapter berikut; geser ke bawah saat sudah
+// di ujung atas -> chapter sebelumnya. Di luar ujung, geser = scroll biasa.
+const touchStartX = ref(0);
+const touchStartY = ref(0);
+const swipeToast = ref('');
+let swipeToastTimer = null;
+const showSwipeToast = (msg) => {
+  swipeToast.value = msg;
+  if (swipeToastTimer) clearTimeout(swipeToastTimer);
+  swipeToastTimer = setTimeout(() => { swipeToast.value = ''; }, 1800);
+};
+const onTouchStart = (e) => {
+  const t = e.changedTouches?.[0] || e.touches?.[0];
+  if (!t) return;
+  touchStartX.value = t.clientX;
+  touchStartY.value = t.clientY;
+};
+const isAtTop = () => window.scrollY <= 8;
+const isAtBottom = () => {
+  const doc = document.documentElement;
+  const full = Math.max(doc.scrollHeight, document.body?.scrollHeight || 0);
+  return window.innerHeight + window.scrollY >= full - 24;
+};
+const onTouchEnd = (e) => {
+  const t = e.changedTouches?.[0];
+  if (!t) return;
+  const dx = t.clientX - touchStartX.value;
+  const dy = t.clientY - touchStartY.value;
+  // Ambang sama seperti pemutar drama/anime (60px, vertikal dominan).
+  if (Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+  if (dy < 0) {
+    // Geser ke ATAS = chapter berikut — hanya bila sudah di ujung bawah.
+    if (!isAtBottom()) return;
+    if (chapters.value.length === 0) { showSwipeToast('Daftar chapter belum dimuat'); return; }
+    if (nextChapter.value) goToChapter(nextChapter.value);
+    else showSwipeToast('Sudah chapter terakhir');
+  } else {
+    // Geser ke BAWAH = chapter sebelumnya — hanya bila sudah di ujung atas.
+    if (!isAtTop()) return;
+    if (chapters.value.length === 0) { showSwipeToast('Daftar chapter belum dimuat'); return; }
+    if (prevChapter.value) goToChapter(prevChapter.value);
+    else showSwipeToast('Sudah chapter pertama');
+  }
+};
+
 const currentChapterIndex = computed(() => {
   return chapters.value.findIndex(ch =>
     String(ch.slug || ch.chapter_id) === String(chapterId.value)
@@ -146,6 +205,9 @@ const goToChapter = (ch) => {
   if (!ch) return;
   const id = ch.slug || ch.chapter_id;
   chapterId.value = id;
+  currentPage.value = 1;
+  // Chapter baru selalu mulai dari atas halaman.
+  try { window.scrollTo(0, 0); } catch { /* abaikan */ }
   router.replace({ path: `/read/${mangaId}/${encodeURIComponent(id)}`, query: { s: komikSource } });
   loadChapter();
 };
@@ -255,6 +317,27 @@ onMounted(loadChapter);
   align-items: center;
 }
 
+.swipe-hint {
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  padding: var(--space-md);
+}
+
+.swipe-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 90px;
+  transform: translateX(-50%);
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: 999px;
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  z-index: 200;
+}
+
 .comic-page {
   width: 100%;
   max-width: 800px;
@@ -355,5 +438,6 @@ onMounted(loadChapter);
   cursor: pointer;
 }
 </style>
+
 
 
