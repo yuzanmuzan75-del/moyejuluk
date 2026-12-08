@@ -92,10 +92,18 @@ const activeSourceNote = computed(() => {
 const getItemKey = (item) => `${item.kind || 'comic'}:${item.slug}`;
 const getItemLink = (item) => {
   // Latest-chapter items open the chapter reader directly (fastest-update check).
-  if (item.kind === 'chapter') return `/read/${encodeURIComponent(item.slug)}/${encodeURIComponent(item.slug)}?s=${activeSource.value}`;
+  // v1.3: :id = comicSlug (judul komiknya) supaya Read.vue bisa memuat
+  // daftar chapter untuk navigasi Prev/Next; sebelumnya :id diisi slug
+  // chapter sehingga daftar chapter gagal dimuat.
+  if (item.kind === 'chapter') {
+    const comic = item.comicSlug || item.slug;
+    return `/read/${encodeURIComponent(comic)}/${encodeURIComponent(item.slug)}?s=${activeSource.value}`;
+  }
   return `/komik/${encodeURIComponent(item.slug)}?s=${activeSource.value}`;
 };
 const getSubtitle = (item) => {
+  // v1.3: judul kartu = nama komik (dari API JSON); subtitle = nomor
+  // chapter + waktu update — sebelumnya judul kartu hanya "Chapter 230".
   if (item.kind === 'chapter') {
     const ch = item.chapter ? `Ch. ${item.chapter}` : '';
     const upd = item.updated ? ` • ${item.updated}` : '';
@@ -173,3 +181,4 @@ onMounted(loadData);
 }
 .empty-state { text-align: center; padding: var(--space-xl); color: var(--text-secondary); }
 </style>
+
