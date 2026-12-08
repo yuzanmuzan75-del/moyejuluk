@@ -13,7 +13,7 @@
       </router-view>
       
       <!-- Show navbar only when authenticated and not on auth pages -->
-      <Navbar v-if="isAuthenticated && !isAuthPage" />
+      <Navbar v-if="!isAuthPage" />
 
       <!-- Subscription Popup -->
       <SubscriptionPopup 
