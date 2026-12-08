@@ -21,7 +21,12 @@
       @touchend.passive="onTouchEnd"
     >
       <Loading v-if="loading" />
-      <ErrorState v-else-if="error" :message="error" @retry="loadVideo" />
+      <!-- v1.8: kalau NunoDrama gagal, tawarkan coba judul yang sama
+           langsung di ShortMax (BookID = shortPlayId, sumber yang sama). -->
+      <template v-else-if="error">
+        <ErrorState :message="error" @retry="loadVideo" />
+        <button v-if="source === 'nunodrama'" class="fallback-btn" @click="tryShortMaxDirect">Coba di ShortMax</button>
+      </template>
       
       <!-- Locked Content -->
       <div v-else-if="isLocked" class="locked-content">
@@ -248,9 +253,19 @@ const onVideoError = () => {
   error.value = 'Gagal memuat video. Format tidak didukung.';
 };
 
+// v1.8: NunoDrama gagal -> coba judul yang sama langsung di ShortMax
+// (BookID = shortPlayId; rute ulang memuat ulang video lewat jalur
+// ShortMax yang sama, termasuk perbaikan blob playlist v1.8).
+const tryShortMaxDirect = () => {
+  router.replace(`/watch/shortmax/${id.value}/${episodeParam.value}`);
+  loadVideo();
+};
+
 const loadVideo = async () => {
   loading.value = true;
   error.value = '';
+  // v1.8: bebaskan blob URL playlist sebelumnya (ShortMax/NunoDrama).
+  if (videoUrl.value && videoUrl.value.startsWith('blob:')) URL.revokeObjectURL(videoUrl.value);
   videoUrl.value = '';
   subtitleBlobUrl.value = '';
   isLocked.value = false;
@@ -318,6 +333,10 @@ const loadVideo = async () => {
       }
 
       // v1.6: NunoDrama = ShortMax (BookID = shortPlayId) — logika sama.
+      // v1.8: playlist ShortMax digate Referer Akamai (403 tanpa Referer
+      // shorttv.live) — <video> native tidak bisa mengirimnya, jadi
+      // ambil playlist via CapacitorHttp + blob URL (videoBlobUrl).
+      // Segmen .ts tidak digate, pemutar native bisa mengambilnya.
       case 'nunodrama':
       case 'shortmax': {
         const det = await shortmaxWeb.detail(id.value);
@@ -327,8 +346,9 @@ const loadVideo = async () => {
         totalEpisodes.value = eps.length;
         const ep = eps[epIndex];
         if (!ep) { error.value = 'Episode tidak ditemukan'; break; }
-        videoUrl.value = shortmaxWeb.videoUrlFromEpisode(ep);
-        if (!videoUrl.value) { error.value = `Episode ${epNumber} terkunci di server ShortMax (berbayar). Gratis episode 1–${det.lockBegin || '?'}.`; break; }
+        const rawUrl = shortmaxWeb.videoUrlFromEpisode(ep);
+        if (!rawUrl) { error.value = `Episode ${epNumber} terkunci di server ShortMax (berbayar). Gratis episode 1–${det.lockBegin || '?'}.`; break; }
+        videoUrl.value = await shortmaxWeb.videoBlobUrl(rawUrl);
         break;
       }
 
@@ -495,6 +515,19 @@ watch(() => route.params.episode, (newEp) => {
   opacity: 0.7;
 }
 
+/* v1.8: tombol fallback NunoDrama -> ShortMax langsung (di bawah pesan error). */
+.fallback-btn {
+  margin-top: var(--space-md);
+  padding: var(--space-sm) var(--space-lg);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--text-secondary);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--font-size-base);
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .video-info {
   padding: var(--space-md);
   background: var(--bg-primary);
@@ -639,6 +672,7 @@ watch(() => route.params.episode, (newEp) => {
   cursor: pointer;
 }
 </style>
+
 
 
 
