@@ -35,6 +35,7 @@
         <template v-else-if="error">
           <ErrorState :message="error" @retry="loadVideo" />
           <button v-if="source === 'nunodrama'" class="fallback-btn" @click="tryShortMaxDirect">Coba di ShortMax</button>
+          <button v-if="(source === 'nunodrama' || source === 'shortmax') && !epLocked" class="fallback-btn nuno-btn" @click="openNunoPlayer">▶ Putar di NunoDrama</button>
         </template>
 
         <!-- Locked Content -->
@@ -135,10 +136,12 @@ import {
   dramabox,
   goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
   CapacitorHlsLoader,
+  nunoWatchUrl,
 } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 import { useSubscription } from '../composables/useSubscription';
+import { Browser } from '@capacitor/browser';
 
 const route = useRoute();
 const router = useRouter();
@@ -147,6 +150,7 @@ const router = useRouter();
 const { canWatchDrama, incrementDramaTrial, isSubscribed } = useSubscription();
 const showPaywallFn = inject('showPaywall', () => {});
 const isLocked = ref(false);
+const epLocked = ref(false); // v2.2: episode terkunci server (tombol NunoDrama disembunyikan)
 const trialCounted = ref(false);
 
 const showPaywall = () => {
@@ -521,6 +525,20 @@ const tryShortMaxDirect = async () => {
   loadVideo();
 };
 
+// v2.2: putar di pemutar resmi NunoDrama — pemutar situs sendiri yang
+// memutar videonya (mendekripsi segmen terproteksi di sisi mereka).
+// Dibuka di Chrome Custom Tab di atas aplikasi (tombol X kembali ke
+// aplikasi), BUKAN iframe (CSP frame-ancestors situs memblokir framing
+// dari origin aplikasi). Hanya episode gratis: tombol disembunyikan
+// bila epLocked; kalau Browser gagal, fallback window.open.
+const openNunoPlayer = async () => {
+  if (epLocked.value) return;
+  const epNumber = Number(episodeParam.value || 0) + 1; // 1-based
+  const url = nunoWatchUrl(id.value, epNumber);
+  try { await Browser.open({ url }); }
+  catch { window.open(url, '_blank'); }
+};
+
 // ------------------------------------------------------------------
 // v2.0: cache detail per judul + preload episode berikut.
 // Dulu loadVideo fetch ulang detail SETIAP ganti episode (lambat) dan
@@ -682,6 +700,7 @@ const loadVideo = async ({ silent = false } = {}) => {
   }
   error.value = '';
   isLocked.value = false;
+  epLocked.value = false;
 
   // Check subscription for drama (not anime)
   if (source.value !== 'anime' && !canWatchDrama.value) {
@@ -705,6 +724,7 @@ const loadVideo = async ({ silent = false } = {}) => {
     if (!resolved) resolved = await resolveVideoUrl(epIndex, td);
     if (resolved.error) {
       error.value = resolved.error;
+      epLocked.value = resolved.error.includes('terkunci');
       resolveFirstFrame();
       return;
     }
@@ -1001,6 +1021,13 @@ watch(() => route.params.episode, (newEp) => {
   cursor: pointer;
 }
 
+/* v2.2: tombol pemutar resmi NunoDrama — aksen oranye seperti tombol utama. */
+.fallback-btn.nuno-btn {
+  border-color: #f6610f;
+  background: #f6610f;
+  color: #fff;
+}
+
 .video-info {
   padding: var(--space-md);
   background: var(--bg-primary);
@@ -1177,4 +1204,5 @@ body.feed-mode .navbar {
   display: none !important;
 }
 </style>
+
 
