@@ -30,16 +30,37 @@
       </button>
     </div>
 
+    <!-- Genre picker (Otakudesu + Anichin) -->
+    <div v-if="activeTab === 'genre'" class="genre-row">
+      <select v-model="genreSlug" @change="loadData" class="genre-select">
+        <option value="">Pilih Genre...</option>
+        <option v-for="g in genreOptions" :key="g.slug" :value="g.slug">{{ g.name || g.title }}</option>
+      </select>
+    </div>
+
     <!-- Content -->
     <div class="content-container">
       <Loading v-if="loading" text="Memuat anime..." />
-      <ErrorState v-else-if="error" :message="error" @retry="loadData" />
+      <div v-else-if="error" class="error-box">
+        <ErrorState :message="error" @retry="loadData" />
+        <p class="fallback-note">Sumber {{ sourceLabel }} sedang error. Coba sumber lain:</p>
+        <div class="fallback-btns">
+          <button
+            v-for="src in sources.filter((s) => s.id !== activeSource)"
+            :key="src.id"
+            class="fallback-btn"
+            @click="switchSource(src.id)"
+          >
+            Coba {{ src.label }}
+          </button>
+        </div>
+      </div>
 
-      <!-- Anime Grid (Ongoing/Complete) -->
+      <!-- Anime Grid -->
       <template v-else-if="activeTab !== 'schedule'">
         <div class="content-grid">
           <ContentCard
-            v-for="item in currentItems"
+            v-for="item in items"
             :key="item.animeId"
             :to="linkFor(item)"
             :poster="item.poster"
@@ -65,7 +86,7 @@
             <ContentCard
               v-for="item in day.anime_list"
               :key="item.slug"
-              :to="`/anime/${item.slug}`"
+              :to="`/anime/${encodeURIComponent(item.slug)}`"
               :poster="item.poster"
               :title="item.title"
             />
@@ -74,8 +95,19 @@
       </div>
 
       <!-- Empty State -->
-      <div v-if="!loading && currentItems.length === 0 && activeTab !== 'schedule'" class="empty-state">
+      <div v-if="!loading && !error && items.length === 0 && activeTab !== 'schedule'" class="empty-state">
         <p>Tidak ada anime ditemukan</p>
+        <p class="fallback-note">Coba sumber lain:</p>
+        <div class="fallback-btns">
+          <button
+            v-for="src in sources.filter((s) => s.id !== activeSource)"
+            :key="src.id"
+            class="fallback-btn"
+            @click="switchSource(src.id)"
+          >
+            Coba {{ src.label }}
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -88,14 +120,17 @@ import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
-// v1.3: 3 sumber anime Jepang/donghua sub Indo — Otakudesu (API),
-// Oploverz (wajik API), Anichin donghua (scrape anichin.moe).
+// v1.4: 3 sumber anime Jepang/donghua sub Indo, katalog seluas situs aslinya:
+// Otakudesu (API: ongoing/tamat/jadwal/genre, semua paginasi),
+// Oploverz (API: terbaru + direktori A-Z 450 judul + jadwal),
+// Anichin donghua (scrape: terbaru + tamat + genre, semua paginasi).
 const sources = [
   { id: 'otakudesu', label: 'Otakudesu' },
   { id: 'oploverz', label: 'Oploverz' },
   { id: 'anichin', label: 'Anichin (Donghua)' },
 ];
 const activeSource = ref('otakudesu');
+const sourceLabel = computed(() => (sources.find((s) => s.id === activeSource.value) || {}).label || '');
 
 const tabs = computed(() => {
   if (activeSource.value === 'otakudesu') {
@@ -103,9 +138,21 @@ const tabs = computed(() => {
       { id: 'ongoing', label: 'On Going' },
       { id: 'complete', label: 'Tamat' },
       { id: 'schedule', label: 'Jadwal' },
+      { id: 'genre', label: 'Genre' },
     ];
   }
-  return [{ id: 'latest', label: 'Terbaru' }];
+  if (activeSource.value === 'oploverz') {
+    return [
+      { id: 'latest', label: 'Terbaru' },
+      { id: 'directory', label: 'Daftar A-Z' },
+      { id: 'schedule', label: 'Jadwal' },
+    ];
+  }
+  return [
+    { id: 'latest', label: 'Terbaru' },
+    { id: 'complete', label: 'Tamat' },
+    { id: 'genre', label: 'Genre' },
+  ];
 });
 
 const activeTab = ref('ongoing');
@@ -114,21 +161,11 @@ const loadingMore = ref(false);
 const error = ref('');
 const page = ref(1);
 const hasMore = ref(true);
-
-const ongoingAnime = ref([]);
-const completeAnime = ref([]);
+const items = ref([]);
 const scheduleData = ref([]);
-const oploverzItems = ref([]);
-const anichinItems = ref([]);
+const genreOptions = ref([]);
+const genreSlug = ref('');
 
-const currentItems = computed(() => {
-  if (activeSource.value === 'oploverz') return oploverzItems.value;
-  if (activeSource.value === 'anichin') return anichinItems.value;
-  return activeTab.value === 'ongoing' ? ongoingAnime.value : completeAnime.value;
-});
-
-// Kartu "Terbaru" Oploverz/Anichin adalah episode terbaru -> langsung
-// ke player; kartu serial -> ke halaman detail.
 const linkFor = (item) => {
   if (item.watchId) return `/watch/anime/${encodeURIComponent(item.watchId)}`;
   return `/anime/${encodeURIComponent(item.animeId)}`;
@@ -136,64 +173,88 @@ const linkFor = (item) => {
 
 const getEpisodeText = (item) => {
   if (activeSource.value !== 'otakudesu') return item.episodes || '';
-  if (activeTab.value === 'ongoing') {
-    return `Ep ${item.episodes}`;
-  }
+  if (activeTab.value === 'ongoing') return `Ep ${item.episodes}`;
   return `${item.episodes} Eps`;
 };
 
 const switchSource = (srcId) => {
   activeSource.value = srcId;
   activeTab.value = srcId === 'otakudesu' ? 'ongoing' : 'latest';
+  genreSlug.value = '';
   page.value = 1;
-  hasMore.value = srcId === 'otakudesu';
   loadData();
 };
 
 const switchTab = (tabId) => {
   activeTab.value = tabId;
+  genreSlug.value = '';
   page.value = 1;
-  hasMore.value = true;
   loadData();
 };
+
+async function loadGenreOptions() {
+  if (genreOptions.value.length) return;
+  try {
+    if (activeSource.value === 'otakudesu') {
+      const res = await anime.genre();
+      genreOptions.value = (res?.data || []).map((g) => ({ slug: g.slug, name: g.name }));
+    } else if (activeSource.value === 'anichin') {
+      const res = await anichin.genres();
+      genreOptions.value = (res?.data || []).map((g) => ({ slug: g.slug, name: g.title }));
+    }
+  } catch { genreOptions.value = []; }
+}
 
 const loadData = async () => {
   loading.value = true;
   error.value = '';
+  items.value = [];
+  scheduleData.value = [];
+  hasMore.value = false;
 
   try {
-    if (activeSource.value === 'oploverz') {
-      if (oploverzItems.value.length === 0) {
-        const res = await oploverz.home();
-        oploverzItems.value = res?.data?.animeList || [];
-      }
-      hasMore.value = false;
-    } else if (activeSource.value === 'anichin') {
-      if (anichinItems.value.length === 0) {
-        const res = await anichin.home();
-        anichinItems.value = res?.data?.animeList || [];
-      }
-      hasMore.value = false;
-    } else if (activeTab.value === 'schedule') {
-      if (scheduleData.value.length === 0) {
-        const res = await anime.schedule();
-        scheduleData.value = res?.data || [];
-      }
-    } else if (activeTab.value === 'ongoing') {
-      if (ongoingAnime.value.length === 0) {
-        const res = await anime.ongoing(1);
-        ongoingAnime.value = res?.data?.animeList || [];
-        hasMore.value = ongoingAnime.value.length >= 10;
-      }
-    } else if (activeTab.value === 'complete') {
-      if (completeAnime.value.length === 0) {
-        const res = await anime.complete(1);
-        completeAnime.value = res?.data?.animeList || [];
-        hasMore.value = completeAnime.value.length >= 10;
-      }
+    if (activeTab.value === 'schedule') {
+      const res = activeSource.value === 'oploverz' ? await oploverz.schedule() : await anime.schedule();
+      scheduleData.value = res?.data || [];
+      return;
     }
+    if (activeTab.value === 'genre') {
+      await loadGenreOptions();
+      if (!genreSlug.value) { loading.value = false; return; }
+      const res = activeSource.value === 'anichin'
+        ? await anichin.genreList(genreSlug.value, 1)
+        : await anime.genreList(genreSlug.value, 1);
+      items.value = res?.data?.animeList || [];
+      // Anichin genres paginate; Otakudesu genre API returns one page.
+      hasMore.value = activeSource.value === 'anichin' ? !!(res?.data?.hasMore) : false;
+      return;
+    }
+    if (activeSource.value === 'oploverz') {
+      if (activeTab.value === 'directory') {
+        const res = await oploverz.directory();
+        items.value = res?.data?.animeList || [];
+        hasMore.value = false;
+      } else {
+        const res = await oploverz.home();
+        items.value = res?.data?.animeList || [];
+        hasMore.value = false;
+      }
+      return;
+    }
+    if (activeSource.value === 'anichin') {
+      const res = activeTab.value === 'complete'
+        ? await anichin.complete(1)
+        : await anichin.home(1);
+      items.value = res?.data?.animeList || [];
+      hasMore.value = !!(res?.data?.hasMore);
+      return;
+    }
+    // Otakudesu
+    const res = activeTab.value === 'complete' ? await anime.complete(1) : await anime.ongoing(1);
+    items.value = res?.data?.animeList || [];
+    hasMore.value = items.value.length >= 10;
   } catch (e) {
-    error.value = 'Gagal memuat data. Silakan coba lagi.';
+    error.value = 'Gagal memuat dari ' + sourceLabel.value + '. Periksa internet, atau coba sumber lain di bawah.';
     console.error('Anime load error:', e);
   } finally {
     loading.value = false;
@@ -201,31 +262,34 @@ const loadData = async () => {
 };
 
 const loadMore = async () => {
-  if (loadingMore.value) return;
-  if (activeSource.value !== 'otakudesu') return; // Oploverz/Anichin: 1 halaman
+  if (loadingMore.value || !hasMore.value) return;
   loadingMore.value = true;
   page.value++;
-
   try {
     let res;
-    if (activeTab.value === 'ongoing') {
-      res = await anime.ongoing(page.value);
-      const newItems = res?.data?.animeList || [];
-      if (newItems.length === 0) {
-        hasMore.value = false;
-      } else {
-        ongoingAnime.value = [...ongoingAnime.value, ...newItems];
-      }
-    } else if (activeTab.value === 'complete') {
-      res = await anime.complete(page.value);
-      const newItems = res?.data?.animeList || [];
-      if (newItems.length === 0) {
-        hasMore.value = false;
-      } else {
-        completeAnime.value = [...completeAnime.value, ...newItems];
-      }
+    let newItems = [];
+    if (activeSource.value === 'anichin') {
+      if (activeTab.value === 'complete') res = await anichin.complete(page.value);
+      else if (activeTab.value === 'genre') res = await anichin.genreList(genreSlug.value, page.value);
+      else res = await anichin.home(page.value);
+      newItems = res?.data?.animeList || [];
+      hasMore.value = !!(res?.data?.hasMore);
+    } else if (activeSource.value === 'otakudesu') {
+      if (activeTab.value === 'complete') res = await anime.complete(page.value);
+      else if (activeTab.value === 'genre') res = await anime.genreList(genreSlug.value, page.value);
+      else res = await anime.ongoing(page.value);
+      newItems = res?.data?.animeList || [];
+      hasMore.value = newItems.length >= 10;
+    } else {
+      hasMore.value = false;
     }
+    const seen = new Set(items.value.map((i) => i.animeId));
+    for (const it of newItems) {
+      if (!seen.has(it.animeId)) { seen.add(it.animeId); items.value.push(it); }
+    }
+    if (newItems.length === 0) hasMore.value = false;
   } catch (e) {
+    page.value--;
     console.error('Load more error:', e);
   } finally {
     loadingMore.value = false;
@@ -275,6 +339,21 @@ onMounted(() => {
 .tab-btn.active {
   background: var(--accent);
   color: white;
+}
+
+.genre-row {
+  padding: 0 var(--space-md);
+  margin-bottom: var(--space-lg);
+}
+
+.genre-select {
+  width: 100%;
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border: 1px solid var(--bg-card);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
 }
 
 .content-container {
@@ -334,5 +413,31 @@ onMounted(() => {
   opacity: 0.5;
   cursor: not-allowed;
 }
-</style>
 
+.error-box {
+  text-align: center;
+}
+
+.fallback-note {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  margin: var(--space-md) 0 var(--space-sm);
+}
+
+.fallback-btns {
+  display: flex;
+  gap: var(--space-sm);
+  justify-content: center;
+  flex-wrap: wrap;
+  padding-bottom: var(--space-md);
+}
+
+.fallback-btn {
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-card);
+  border-radius: var(--radius-md);
+  color: var(--accent);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+</style>
