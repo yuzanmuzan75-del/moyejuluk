@@ -98,8 +98,7 @@ const dramaSources = [
 ];
 const komikSources = [
   { id: 'komikku', label: 'Komikku ★' },
-  { id: 'zerone', label: 'ZeroneWatch' },
-];
+]; // v2: hanya Komikku (keputusan user 08 Des 2026)
 const activeSource = ref('goodshort');
 const sourceTabs = computed(() => activeTab.value === 'drama' ? dramaSources : activeTab.value === 'komik' ? komikSources : []);
 
