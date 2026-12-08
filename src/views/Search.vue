@@ -64,6 +64,7 @@
           :title="item.title || item.name || item.bookName"
           :episode="item.episode || item.episodeCount"
           :badge="item.type || item.status"
+          :fetch-referer="getFetchReferer(item)"
         />
       </div>
       <div v-else-if="hasSearched" class="empty-state">
@@ -112,6 +113,13 @@ const hasSearched = ref(false);
 
 const getItemId = (item) => {
   return item.id || item.bookId || item.urlId || item.manga_id || item.animeId || item.slug || Math.random();
+};
+
+// v1.5: hasil anime Anichin butuh Referer anichin.moe untuk cover-nya
+// (hotlink protection — lihat CoverImg). Sumber lain: '' (tidak berubah).
+const getFetchReferer = (item) => {
+  const id = item.animeId || item.slug || '';
+  return String(id).startsWith('anichin:') ? 'https://anichin.moe/' : '';
 };
 
 const getItemLink = (item) => {
@@ -290,5 +298,6 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 </style>
+
 
 
