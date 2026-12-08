@@ -829,6 +829,17 @@ export const nunodrama = {
     },
 };
 
+// v2.2: URL halaman pemutar resmi NunoDrama — dibuka di browser view
+// (@capacitor/browser) supaya pemutar resmi situs yang memutar videonya
+// sendiri (mereka yang mendekripsi segmen terproteksi di sisi mereka).
+// BUKAN iframe: halaman itu mengirim CSP frame-ancestors 'self' (+
+// khenenk.my.id), jadi iframe dari aplikasi (origin https://localhost)
+// diblokir. Hanya dipakai untuk episode gratis — episode terkunci
+// disaring di Watch.vue (ref epLocked) dan situs sendiri menguncinya.
+export function nunoWatchUrl(bookId, ep) {
+    return `https://nunodrama.my.id/watch/05/${encodeURIComponent(String(bookId || ''))}?ep=${Math.max(1, Number(ep) || 1)}`;
+}
+
 // ---------- 4. ReelShort web langsung — Next.js _next/data, tanpa HMAC ----------
 // Verified 2026-12-08: buildId live, search "cinta" 12 buku (lang in), movie 51 eps,
 // video MP4/m3u8. Shelves: Rilis Baru, Drama dengan Dub.
@@ -2000,6 +2011,7 @@ export default {
     prefetchPages, DRAMA_SOURCES,
     anime, oploverz, anichin, komik, komikku, komikindo, KOMIK_SOURCES,
 };
+
 
 
 
