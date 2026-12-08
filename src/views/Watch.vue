@@ -30,13 +30,8 @@
       <!-- Video Player -->
       <div class="player-container">
         <Loading v-if="loading" />
-        <!-- v1.8: kalau NunoDrama gagal, tawarkan coba judul yang sama
-             langsung di ShortMax (BookID = shortPlayId, sumber yang sama). -->
         <template v-else-if="error">
           <ErrorState :message="error" @retry="loadVideo" />
-          <button v-if="source === 'nunodrama'" class="fallback-btn" @click="tryShortMaxDirect">Coba di ShortMax</button>
-          <button v-if="(source === 'nunodrama' || source === 'shortmax') && !epLocked" class="fallback-btn nuno-btn" @click="openNunoPlayer">▶ Putar di NunoDrama</button>
-          <button v-if="source !== 'anime'" class="fallback-btn nuno-btn" @click="openDramafrenFull">▶ Tonton Full di DramaFren</button>
         </template>
 
         <!-- Locked Content -->
@@ -57,7 +52,7 @@
         <video
           v-else-if="videoUrl"
           ref="videoRef"
-          :src="useHls ? undefined : videoUrl"
+          :src="videoUrl"
           controls
           autoplay
           playsinline
@@ -67,7 +62,6 @@
           @playing="resolveFirstFrame"
           @canplay="resolveFirstFrame"
         >
-          <track v-if="subtitleBlobUrl" kind="subtitles" label="Indonesia" srclang="id" :src="subtitleBlobUrl" default />
         </video>
         <div v-else class="no-video">
           <p>Video tidak tersedia</p>
@@ -97,8 +91,7 @@
           </button>
         </div>
         <!-- v1.5: navigasi episode tanpa kembali ke daftar -->
-        <!-- v2.2: unduh episode — hanya sumber standar + episode gratis.
-             NunoDrama/ShortMax tidak bisa diunduh (segmen terenkripsi). -->
+        <!-- v2.4: unduh episode — DramaFren MP4 standar, semua episode gratis. -->
         <div class="dl-row" v-if="canDownload || dlState.active || dlDone">
           <button v-if="!dlState.active && !dlDone" class="dl-btn" @click.stop="startDownload">⬇ Unduh episode ini</button>
           <button v-if="!dlState.active && dlDone" class="dl-btn dl-done" @click.stop="$router.push('/downloads')">✓ Tersimpan di Unduhan</button>
@@ -145,20 +138,10 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, inject, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import {
-  dramabox,
-  goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
-  CapacitorHlsLoader,
-  nunoWatchUrl,
-  dramafrenSearchUrl,
-} from '../api';
+import { dramafren } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 import { useSubscription } from '../composables/useSubscription';
-import { Browser } from '@capacitor/browser';
-import { registerPlugin } from '@capacitor/core';
-// v2.3: plugin lokal pemutar WebView dalam aplikasi (NunoDrama).
-const InAppWebView = registerPlugin('InAppWebView');
 import { DOWNLOADABLE_SOURCES, downloadEpisode, findDownload, formatSize } from '../downloads';
 
 const route = useRoute();
@@ -168,7 +151,6 @@ const router = useRouter();
 const { canWatchDrama, incrementDramaTrial, isSubscribed } = useSubscription();
 const showPaywallFn = inject('showPaywall', () => {});
 const isLocked = ref(false);
-const epLocked = ref(false); // v2.2: episode terkunci server (tombol NunoDrama disembunyikan)
 const trialCounted = ref(false);
 
 const showPaywall = () => {
@@ -190,7 +172,6 @@ const totalEpisodes = ref(0);
 const loading = ref(true);
 const error = ref('');
 const autoplayEnabled = ref(true); // Default ON
-const subtitleBlobUrl = ref('');
 
 // v2.0: bottom sheet daftar episode.
 const sheetOpen = ref(false);
@@ -202,7 +183,7 @@ const sheetOpen = ref(false);
 // Sebelumnya/Berikutnya, petunjuk geser, tombol Auto, tombol
 // Episode). Overlay juga hilang otomatis setelah 4 detik tanpa
 // sentuhan. Yang disembunyikan HANYA UI aplikasi:
-//  - subtitle di dalam video (track <track>) TETAP tampil;
+//  - subtitle yang terbakar di dalam video TETAP tampil;
 //  - kontrol bawaan <video> tetap bisa dipakai (itu kontrol pemutar,
 //    bukan UI aplikasi, jadi ketuk di atas video juga tetap
 //    memutar/menjeda seperti biasa);
@@ -257,113 +238,6 @@ const toggleUi = () => { if (uiHidden.value) showUi(); else hideUi(); };
 // TAPI hanya kalau UI sedang tampil (saat UI tersembunyi, hanya
 // ketuk yang memunculkannya kembali — seperti TikTok).
 const noteUiActivity = () => { if (!uiHidden.value) armUiAutoHide(); };
-
-// v1.9: NunoDrama/ShortMax HLS diputar lewat hls.js (MSE), BUKAN <video>
-// native. Bukti v1.8 gagal di HP (screenshot user 2026-12-08 23:36 WIB):
-// blob URL playlist m3u8 ke <video> native -> "Gagal memuat video.
-// Format tidak didukung." — WebView Android tidak bisa menebak HLS dari
-// blob URL (tanpa ekstensi .m3u8 / MIME salah). hls.js mem-parsing
-// manifest sendiri dan memutar lewat Media Source Extensions.
-// v2.0: manifest + segmen dimuat lewat CapacitorHlsLoader (lihat api.js)
-// — loader default hls.js (XHR WebView) diblokir CORS karena playlist +
-// segmen Akamai TIDAK mengirim Access-Control-Allow-Origin (terverifikasi
-// live 2026-12-08: segmen 200 dari semua Referer, tapi tanpa ACAO).
-// Akibatnya manifest ter-parse + durasi tampil, tapi buffer tidak pernah
-// terisi -> video muter di 0:00 (laporan user 23:51 WIB). Loader native
-// (CapacitorHttp) tidak kena CORS dan bisa set Referer shorttv.live.
-const useHls = ref(false);
-let hlsInstance = null;
-let hlsLibPromise = null;
-const loadHlsLib = () => {
-  if (window.Hls) return Promise.resolve(window.Hls);
-  if (hlsLibPromise) return hlsLibPromise;
-  hlsLibPromise = new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = '/hls.min.js';
-    s.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error('Hls tidak tersedia')));
-    s.onerror = () => reject(new Error('gagal memuat hls.js'));
-    document.head.appendChild(s);
-    setTimeout(() => reject(new Error('timeout memuat hls.js')), 15000);
-  });
-  hlsLibPromise.catch(() => { hlsLibPromise = null; });
-  return hlsLibPromise;
-};
-const destroyHls = () => {
-  if (hlsInstance) {
-    try { hlsInstance.destroy(); } catch { /* abaikan */ }
-    hlsInstance = null;
-  }
-};
-const initHls = async () => {
-  if (!useHls.value || !videoUrl.value) return;
-  const myUrl = videoUrl.value;
-  const videoEl = videoRef.value;
-  if (!videoEl) return;
-  let HlsLib;
-  try {
-    HlsLib = await loadHlsLib();
-  } catch (e) {
-    console.log('hls.js gagal dimuat, fallback ke video native:', e.message);
-    useHls.value = false; // template pasang :src native (perilaku lama)
-    return;
-  }
-  // Pengguna mungkin sudah pindah episode saat script dimuat.
-  if (videoUrl.value !== myUrl || !useHls.value) return;
-  if (!HlsLib.isSupported()) {
-    console.log('MSE tidak didukung, fallback ke video native');
-    useHls.value = false;
-    return;
-  }
-  destroyHls();
-  // v2.0: loader CapacitorHttp (lihat api.js CapacitorHlsLoader).
-  const hls = new HlsLib({
-    loader: CapacitorHlsLoader,
-    fragLoadingMaxRetry: 3,
-    fragLoadingRetryDelay: 1000,
-    manifestLoadingMaxRetry: 3,
-    levelLoadingMaxRetry: 3,
-  });
-  hlsInstance = hls;
-  let retried = false;
-  hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
-    resolveFirstFrame();
-    videoEl.play().catch(() => {});
-  });
-  hls.on(HlsLib.Events.ERROR, (_event, data) => {
-    if (!data || !data.fatal) return;
-    if (!retried && data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
-      retried = true;
-      try { hls.startLoad(); return; } catch { /* lanjut ke error */ }
-    }
-    if (!retried && data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
-      retried = true;
-      try { hls.recoverMediaError(); return; } catch { /* lanjut ke error */ }
-    }
-    destroyHls();
-    resolveFirstFrame();
-    error.value = 'Gagal memuat video. ' + (data.details || 'Format tidak didukung.');
-  });
-  hls.loadSource(myUrl);
-  hls.attachMedia(videoEl);
-};
-
-// Subtitle .vtt -> blob URL so <track> works without CORS on the subtitle host.
-// Falls back to the raw URL if the fetch fails.
-const loadSubtitle = async (url) => {
-  if (subtitleBlobUrl.value) URL.revokeObjectURL(subtitleBlobUrl.value);
-  subtitleBlobUrl.value = '';
-  if (!url) return;
-  try {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const text = await r.text();
-    if (!text.includes('-->')) throw new Error('bukan VTT');
-    subtitleBlobUrl.value = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
-  } catch (e) {
-    console.log('Subtitle blob gagal, pakai URL langsung:', e.message);
-    subtitleBlobUrl.value = url;
-  }
-};
 
 const toggleAutoplay = () => {
   autoplayEnabled.value = !autoplayEnabled.value;
@@ -529,74 +403,19 @@ const selectChapter = (ch, idx) => {
 };
 
 const onVideoError = () => {
-  if (useHls.value) return; // mode HLS: error ditangani handler hls.js
   resolveFirstFrame();
   error.value = 'Gagal memuat video. Format tidak didukung.';
 };
 
-// v1.8: NunoDrama gagal -> coba judul yang sama langsung di ShortMax
-// (BookID = shortPlayId; rute ulang memuat ulang video lewat jalur
-// ShortMax yang sama — blob playlist v1.8 + hls.js v1.9/v2.0 — jadi kalau
-// NunoDrama gagal, tombol ini memutar lewat jalur yang sudah diperbaiki,
-// bukan mengulang cara yang sama persis).
-const tryShortMaxDirect = async () => {
-  await router.replace(`/watch/shortmax/${id.value}/${episodeParam.value}`);
-  loadVideo();
-};
-
-// v2.3: putar di pemutar resmi NunoDrama DI DALAM aplikasi — WebView layar
-// penuh (NunoPlayerActivity via plugin lokal InAppWebView), bukan Chrome
-// Custom Tab, bukan iframe (CSP frame-ancestors situs memblokir framing
-// dari origin aplikasi). Slide tetap ada di activity itu (geser atas/bawah
-// pindah episode). Kalau plugin gagal, fallback ke Browser.open (v2.2),
-// lalu window.open. Hanya episode gratis: tombol disembunyikan bila
-// epLocked (v2.2 — kunci GoodShort/Nuno tetap dihormati).
-const openNunoPlayer = async () => {
-  if (epLocked.value) return;
-  const epNumber = Number(episodeParam.value || 0) + 1; // 1-based
-  const url = nunoWatchUrl(id.value, epNumber);
-  try {
-    await InAppWebView.open({
-      url,
-      id: String(id.value || ''),
-      episode: epNumber,
-      total: Number(totalEpisodes.value || 0),
-      title: title.value || '',
-      urlTemplate: 'https://nunodrama.my.id/watch/05/{id}?ep={ep}',
-    });
-    return;
-  } catch (e) { /* lanjut ke fallback v2.2 */ }
-  try { await Browser.open({ url }); }
-  catch { window.open(url, '_blank'); }
-};
-
-// v2.3: episode terkunci di API resmi (GoodShort dkk. — gratis hanya ~9-11
-// episode awal) -> tonton full di DramaFren: situs gratis yang menyajikan
-// judul yang sama (edisi Bahasa Indonesia) full episode tanpa koin.
-// Dibuka di WebView dalam aplikasi (tanpa pola episode: pilih serial di
-// halaman cari situs, lalu tekan putar — pemutar resmi situs yang memutar).
-// Aplikasi TIDAK membuka kunci / TIDAK mendekripsi apa pun. Kalau plugin
-// gagal, fallback ke Browser.open (v2.2), lalu window.open.
-const openDramafrenFull = async () => {
-  const url = dramafrenSearchUrl(title.value || '');
-  try {
-    await InAppWebView.open({ url, id: '', episode: 1, total: 0, title: title.value || '', urlTemplate: '' });
-    return;
-  } catch (e) { /* lanjut ke fallback */ }
-  try { await Browser.open({ url }); }
-  catch { window.open(url, '_blank'); }
-};
-
-// v2.2: unduh episode — HANYA sumber standar + episode gratis.
+// v2.4: unduh episode — DramaFren MP4 standar, semua episode gratis.
 // videoUrl.value adalah URL yang baru saja berhasil di-resolve untuk
-// pemutaran (tanda tangan masih segar). NunoDrama/ShortMax tidak masuk
-// DOWNLOADABLE_SOURCES (segmen terenkripsi) sehingga tombol tidak muncul.
+// pemutaran (tanda tangan masih segar).
 const dlState = ref({ active: false, percent: 0, label: '', error: '' });
 const dlDone = ref(false);
 let dlCancelFlag = false;
 const canDownload = computed(() =>
   DOWNLOADABLE_SOURCES.includes(source.value)
-  && !!videoUrl.value && !error.value && !isLocked.value && !epLocked.value
+  && !!videoUrl.value && !error.value && !isLocked.value
   && !dlState.value.active,
 );
 const startDownload = async () => {
@@ -628,143 +447,41 @@ const cancelDownload = () => { dlCancelFlag = true; };
 // sekarang jalan, jadi swipe berikutnya langsung punya URL.
 // ------------------------------------------------------------------
 let cachedTitle = null; // { key, title, chapters, total, extra }
-const urlCache = new Map(); // epIndex -> { url, useHls, subtitleUrl }
+const urlCache = new Map(); // epIndex -> { url }
 
 const loadTitleData = async () => {
   const key = source.value + ':' + id.value;
   if (cachedTitle && cachedTitle.key === key) return cachedTitle;
   const td = { key, title: '', cover: '', chapters: [], total: 0, extra: {} };
-  switch (source.value) {
-    case 'dramabox': {
-      const res = await dramabox.detail(id.value);
-      const d = res?.data || res;
-      td.title = d?.bookName || d?.name || '';
-      td.cover = d?.cover || '';
-      td.total = d?.chapterCount || 0;
-      try {
-        const cr = await dramabox.chapters(id.value);
-        td.chapters = cr?.data?.chapterList || cr?.data?.chapters || [];
-      } catch {
-        td.chapters = Array.from({ length: td.total }, (_, i) => ({ chapterIndex: i }));
-      }
-      break;
-    }
-    case 'goodshort': {
-      const det = await goodshort.detail(id.value);
-      td.title = det?.bookName || det?.name || '';
-      td.cover = det?.cover || det?.book?.cover || '';
-      const recs = await goodshort.chaptersAll(id.value);
-      td.total = recs.length;
-      td.chapters = recs.map((r, i) => ({ chapterIndex: i, title: r.chapterName || `Episode ${i + 1}`, locked: !r.m3u8Path }));
-      td.extra.recs = recs;
-      break;
-    }
-    case 'flickreels': {
-      const det = await flickreelsWeb.detail(id.value);
-      td.title = det?.title || '';
-      td.cover = det?.cover || '';
-      const eps = det?.episodes || [];
-      td.chapters = eps.map((e, i) => ({ chapterIndex: i, title: e.title, locked: e.locked }));
-      td.total = eps.length;
-      td.extra.eps = eps;
-      break;
-    }
-    case 'nunodrama':
-    case 'shortmax': {
-      const det = await shortmaxWeb.detail(id.value);
-      td.title = det?.shortPlayName || '';
-      const eps = det?.episodeList || [];
-      td.chapters = eps.map((e) => ({ chapterIndex: e.episodeNum - 1, title: `Episode ${e.episodeNum}`, locked: !e.encryptedVideoUrl }));
-      td.total = eps.length;
-      td.extra.eps = eps;
-      td.extra.lockBegin = det.lockBegin;
-      break;
-    }
-    case 'reelshort': {
-      const found = await reelshortWeb.search(id.value);
-      const hit = found.find((x) => x.slug === id.value) || found[0];
-      if (!hit) throw new Error('Drama ReelShort tidak ditemukan');
-      td.title = hit.title || '';
-      td.cover = hit?.cover || '';
-      const { bookId: bid, episodes: eps } = await reelshortWeb.episodes(hit.slug, hit.bookId);
-      td.chapters = eps.map((e, i) => ({ chapterIndex: i, chapterId: e.chapterId, episode: e.episode }));
-      td.total = eps.length;
-      td.extra = { hit, bid, eps };
-      break;
-    }
-    case 'freereels': {
-      const det = await freereels.detail(id.value);
-      td.title = det?.title || '';
-      td.cover = det?.cover || '';
-      const eps = det?.episodes || [];
-      td.chapters = eps.map((e, i) => ({ chapterIndex: i, title: e.title }));
-      td.total = eps.length;
-      td.extra.det = det;
-      td.extra.eps = eps;
-      break;
-    }
-    default:
-      throw new Error('Sumber tidak didukung');
-  }
+  // v2.4: SATU-SATUNYA sumber drama = DramaFren. Detail + playlist dari
+  // situsnya langsung (tanpa login/key); semua episode full & gratis.
+  if (source.value !== 'dramafren') throw new Error('Sumber tidak didukung');
+  const det = await dramafren.detail(id.value);
+  td.title = det.title || '';
+  td.cover = det.cover || '';
+  td.total = det.totalEpisodes || (det.playlist || []).length;
+  td.chapters = (det.playlist || []).map((e, i) => ({ chapterIndex: i, chapterId: e.id, title: e.name || `Episode ${i + 1}` }));
+  td.extra.playlist = det.playlist || [];
   cachedTitle = td;
   return td;
 };
 
 // URL video satu episode (dipakai episode sekarang + preload berikut).
-// v2.0: NunoDrama/ShortMax mengembalikan URL MENTAH m3u8 — hls.js +
-// CapacitorHlsLoader yang mengambilnya (Referer + tanpa CORS). Blob
-// playlist v1.8/v1.9 tidak dipakai lagi (native tidak bisa, dan loader
-// baru tidak butuh blob).
+// v2.4: DramaFren — MP4 standar langsung dari playlist (720p default),
+// diputar <video> native, tanpa hls.js, tanpa loader khusus.
 const resolveVideoUrl = async (epIndex, td) => {
   const epNumber = epIndex + 1;
-  switch (source.value) {
-    case 'dramabox': {
-      const res = await dramabox.watch(id.value, epIndex);
-      const vd = res?.data || res;
-      return { url: vd?.playUrl || vd?.videoUrl || vd?.url || '', useHls: false };
-    }
-    case 'goodshort': {
-      const rec = td.extra.recs?.[epIndex];
-      if (!rec) return { url: '', useHls: false, error: 'Episode tidak ditemukan' };
-      if (!rec.m3u8Path) return { url: '', useHls: false, error: `Episode ${epNumber} terkunci di server GoodShort (berbayar). Gratis hanya episode awal.` };
-      return { url: rec.m3u8Path, useHls: false };
-    }
-    case 'flickreels': {
-      const eps = td.extra.eps || [];
-      if (eps[epIndex]?.locked) return { url: '', useHls: false, error: `Episode ${epNumber} terkunci di server FlickReels (berbayar).` };
-      const url = await flickreelsWeb.stream(id.value, epNumber);
-      return { url, useHls: false };
-    }
-    case 'nunodrama':
-    case 'shortmax': {
-      const eps = td.extra.eps || [];
-      const ep = eps[epIndex];
-      if (!ep) return { url: '', useHls: false, error: 'Episode tidak ditemukan' };
-      const rawUrl = shortmaxWeb.videoUrlFromEpisode(ep);
-      if (!rawUrl) return { url: '', useHls: false, error: `Episode ${epNumber} terkunci di server ShortMax (berbayar). Gratis episode 1–${td.extra.lockBegin || '?'}.` };
-      return { url: rawUrl, useHls: true };
-    }
-    case 'reelshort': {
-      const { hit, bid, eps } = td.extra;
-      const ep = eps[epIndex];
-      if (!ep) return { url: '', useHls: false, error: 'Episode tidak ditemukan' };
-      const url = await reelshortWeb.video(hit.slug, bid, ep.episode, ep.chapterId);
-      return { url, useHls: false };
-    }
-    case 'freereels': {
-      const eps = td.extra.eps || [];
-      const ep = eps[epIndex];
-      if (!ep?.videoUrl) return { url: '', useHls: false, error: 'Video episode ini tidak tersedia (mungkin terkunci).' };
-      return { url: ep.videoUrl, useHls: false, subtitleUrl: td.extra.det?.subtitleUrl || '' };
-    }
-    default:
-      return { url: '', useHls: false, error: 'Sumber tidak didukung' };
-  }
+  if (source.value !== 'dramafren') return { url: '', useHls: false, error: 'Sumber tidak didukung' };
+  const ep = (td.extra.playlist || [])[epIndex];
+  if (!ep) return { url: '', useHls: false, error: 'Episode tidak ditemukan' };
+  const url = dramafren.streamUrl(ep);
+  if (!url) return { url: '', useHls: false, error: `Episode ${epNumber} tidak punya URL video.` };
+  return { url, useHls: false };
 };
 
 // Resolve URL episode di latar belakang (tidak throw) supaya swipe
-// berikutnya langsung punya URL. Untuk ShortMax/NunoDrama ini sinkron
-// dari detail yang sudah di-cache (tanpa network sama sekali).
+// berikutnya langsung punya URL. DramaFren: sinkron dari playlist yang
+// sudah di-cache (tanpa network sama sekali).
 const preloadEpisode = (epIndex) => {
   if (!cachedTitle || urlCache.has(epIndex)) return;
   if (epIndex < 0 || epIndex >= (cachedTitle.total || 0)) return;
@@ -776,14 +493,10 @@ const preloadEpisode = (epIndex) => {
 const loadVideo = async ({ silent = false } = {}) => {
   if (!silent) {
     loading.value = true;
-    destroyHls();
-    useHls.value = false;
     videoUrl.value = '';
-    subtitleBlobUrl.value = '';
   }
   error.value = '';
   isLocked.value = false;
-  epLocked.value = false;
   dlState.value = { active: false, percent: 0, label: '', error: '' };
   dlDone.value = false;
 
@@ -795,7 +508,7 @@ const loadVideo = async ({ silent = false } = {}) => {
   }
 
   const epIndex = parseInt(episodeParam.value) || 0; // 0-based (for DramaBox, RadReel)
-  const epNumber = epIndex + 1; // 1-based (for ShortMax, MeloShort, NetShort)
+  const epNumber = epIndex + 1; // 1-based
   currentChapterIndex.value = epIndex;
   currentEpisode.value = String(epNumber); // Display as 1-based
 
@@ -810,7 +523,6 @@ const loadVideo = async ({ silent = false } = {}) => {
     if (!resolved) resolved = await resolveVideoUrl(epIndex, td);
     if (resolved.error) {
       error.value = resolved.error;
-      epLocked.value = resolved.error.includes('terkunci');
       resolveFirstFrame();
       return;
     }
@@ -819,16 +531,10 @@ const loadVideo = async ({ silent = false } = {}) => {
       resolveFirstFrame();
       return;
     }
-    // v2.0 (silent switch): pemutar lama baru dihancurkan SETELAH URL
-    // baru siap — video lama tetap tampil sampai detik terakhir.
-    if (silent) {
-      destroyHls();
-      useHls.value = false;
-    }
-    if (resolved.subtitleUrl) await loadSubtitle(resolved.subtitleUrl);
+    // v2.0 (silent switch): URL baru dipasang SETELAH siap — video lama
+    // tetap tampil sampai detik terakhir.
     videoUrl.value = resolved.url;
     dlDone.value = !!findDownload(source.value, id.value, epNumber);
-    useHls.value = !!resolved.useHls;
     if (source.value !== 'anime' && !isSubscribed.value && !trialCounted.value) {
       // Increment trial count on successful video load
       await incrementDramaTrial();
@@ -842,12 +548,6 @@ const loadVideo = async ({ silent = false } = {}) => {
     console.error(e);
   } finally {
     loading.value = false;
-    // v2.0: HLS (NunoDrama/ShortMax) diputar lewat hls.js setelah
-    // <video> ter-render; sumber lain tetap <video> native.
-    if (useHls.value && videoUrl.value && !error.value) {
-      await nextTick();
-      initHls();
-    }
     // v2.1: video sudah siap -> mulai hitung auto-hide overlay.
     armUiAutoHide();
   }
@@ -863,12 +563,10 @@ onUnmounted(() => {
   document.body.classList.remove('feed-mode');
   clearUiHideTimer();
   if (cleanHintTimer) { clearTimeout(cleanHintTimer); cleanHintTimer = null; }
-  destroyHls();
-  if (videoUrl.value && videoUrl.value.startsWith('blob:')) URL.revokeObjectURL(videoUrl.value);
 });
 
-// v2.1: error muncul -> UI harus terlihat (tombol "Coba Lagi" /
-// "Coba di ShortMax" jangan sampai tersembunyi). Sheet episode
+// v2.1: error muncul -> UI harus terlihat (tombol "Coba Lagi" jangan
+// sampai tersembunyi). Sheet episode
 // dibuka -> UI terlihat; ditutup -> hitung auto-hide lagi.
 watch(error, (e) => {
   if (e) { clearUiHideTimer(); uiHidden.value = false; }
@@ -1095,26 +793,6 @@ watch(() => route.params.episode, (newEp) => {
   opacity: 0.7;
 }
 
-/* v1.8: tombol fallback NunoDrama -> ShortMax langsung (di bawah pesan error). */
-.fallback-btn {
-  margin-top: var(--space-md);
-  padding: var(--space-sm) var(--space-lg);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--text-secondary);
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--font-size-base);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-/* v2.2: tombol pemutar resmi NunoDrama — aksen oranye seperti tombol utama. */
-.fallback-btn.nuno-btn {
-  border-color: #f6610f;
-  background: #f6610f;
-  color: #fff;
-}
-
 /* v2.2: unduh episode */
 .dl-row { margin-top: 10px; }
 .dl-btn {
@@ -1305,6 +983,7 @@ body.feed-mode .navbar {
   display: none !important;
 }
 </style>
+
 
 
 
