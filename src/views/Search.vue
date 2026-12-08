@@ -81,7 +81,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
-import { anime, oploverz, anichin, komik, dramafren } from '../api';
+import { anime, oploverz, anichin, komik, nunodrama } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -92,15 +92,15 @@ const tabs = [
   { id: 'komik', label: 'Komik' },
 ];
 
-// v2.4: SATU sumber drama (DramaFren). Sumber lama dihapus — terkunci.
+// v2.5: SATU sumber drama (NunoDrama, platform default ShortMax).
 const dramaSources = [
-  { id: 'dramafren', label: 'DramaFren' },
+  { id: 'nunodrama', label: 'NunoDrama' },
 ];
 const komikSources = [
   { id: 'komikku', label: 'Komikku ★' },
   { id: 'komikindo', label: 'KomikIndo' },
 ]; // v1.6: Komikku + KomikIndo (baru)
-const activeSource = ref('dramafren');
+const activeSource = ref('nunodrama');
 const sourceTabs = computed(() => activeTab.value === 'drama' ? dramaSources : activeTab.value === 'komik' ? komikSources : []);
 
 const searchInput = ref(null);
@@ -130,7 +130,7 @@ const getItemLink = (item) => {
     case 'drama': {
       const dramaId = item.id || item.bookId || item.playletId || item.urlId || item.slug;
       const poster = encodeURIComponent(item.cover || item.poster || item.image || '');
-      return `/drama/${activeSource.value}/${encodeURIComponent(dramaId)}?poster=${poster}`;
+      return `/drama/${activeSource.value}/${encodeURIComponent(dramaId)}?p=05&poster=${poster}`;
     }
     case 'anime':
       return `/anime/${encodeURIComponent(item.animeId)}`;
@@ -144,7 +144,7 @@ const getItemLink = (item) => {
 };
 
 // Reset source sub-tab when the category changes
-watch(activeTab, (v) => { activeSource.value = v === 'drama' ? 'dramafren' : v === 'komik' ? 'komikku' : activeSource.value; });
+watch(activeTab, (v) => { activeSource.value = v === 'drama' ? 'nunodrama' : v === 'komik' ? 'komikku' : activeSource.value; });
 
 const doSearch = async () => {
   if (!query.value.trim()) return;
@@ -158,12 +158,11 @@ const doSearch = async () => {
     let res;
     switch (activeTab.value) {
       case 'drama': {
-        // v2.4: DramaFren — cari di sisi klien dengan memindai katalog
-        // (6 halaman per panggilan, lanjut lewat "Muat Lebih Banyak").
-        const r = await dramafren.search(query.value, 1);
-        res = { items: r.items };
-        searchPage.value = r.nextPage || 1;
-        searchHasMore.value = r.hasMore;
+        // v2.5: NunoDrama — cari di platform default ShortMax (20/hal).
+        const r = await nunodrama.search(query.value, 1, '05');
+        res = { items: r };
+        searchPage.value = 2;
+        searchHasMore.value = Array.isArray(r) && r.length >= 20;
         break;
       }
         break;
@@ -190,7 +189,7 @@ const doSearch = async () => {
     if (activeTab.value === 'anime') {
       data = res?.data?.animeList || res?.data || [];
     } else if (Array.isArray(res?.items)) {
-      data = res.items; // v2.4: dramafren.search -> { items, nextPage, hasMore }
+      data = res.items; // v2.5: nunodrama.search -> array langsung
     } else {
       data = res?.data?.list || res?.data || res?.list || res || [];
     }
@@ -210,19 +209,19 @@ const doSearch = async () => {
   }
 };
 
-// v2.4: halaman berikut hasil cari DramaFren — lanjut memindai katalog
-// dari halaman berikut (tanpa mengulang halaman yang sudah dipindai).
+// v2.5: halaman berikut hasil cari NunoDrama — halaman berikut di
+// platform yang sama (tanpa mengulang halaman yang sudah dipindai).
 const loadMoreSearch = async () => {
   if (loadingMore.value || !searchHasMore.value || !query.value.trim()) return;
   loadingMore.value = true;
   try {
-    if (activeTab.value === 'drama' && activeSource.value === 'dramafren' && searchPage.value) {
-      const r = await dramafren.search(query.value, searchPage.value);
+    if (activeTab.value === 'drama' && activeSource.value === 'nunodrama' && searchPage.value) {
+      const r = await nunodrama.search(query.value, searchPage.value, '05');
       const seen = new Set(results.value.map(getItemId));
-      for (const it of r.items) if (!seen.has(getItemId(it))) results.value.push(it);
-      searchPage.value = r.nextPage || searchPage.value;
-      searchHasMore.value = r.hasMore;
-      if (!r.items.length) searchHasMore.value = false;
+      for (const it of r) if (!seen.has(getItemId(it))) results.value.push(it);
+      searchPage.value = searchPage.value + 1;
+      searchHasMore.value = Array.isArray(r) && r.length >= 20;
+      if (!r.length) searchHasMore.value = false;
     } else {
       searchHasMore.value = false;
       return;
