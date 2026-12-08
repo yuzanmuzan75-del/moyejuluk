@@ -86,9 +86,8 @@
 import { ref, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import {
-  dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort,
+  dramabox, nunodrama,
   goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
-  apishort, dramabosLive, dramaapi,
 } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -187,6 +186,25 @@ const loadData = async () => {
         if (res.lockBegin) lockNote.value = `Gratis episode 1–${res.lockBegin} (dubbing Indonesia); episode ${res.lockBegin + 1}+ terkunci di server.`;
         break;
       }
+      // ---------- v1.6: NunoDrama — katalog dari nunodrama.my.id,
+      // putar via ShortMax (BookID = ShortMax shortPlayId). Detail
+      // NunoDrama kadang 403 dari VM (Cloudflare) — fallback ke
+      // shortmaxWeb.detail yang terbukti jalan.
+      case 'nunodrama': {
+        let nuno = null;
+        try { nuno = await nunodrama.detail(id.value); } catch (e) { /* fallback ke ShortMax */ }
+        res = await shortmaxWeb.detail(id.value);
+        data.value = {
+          title: nuno?.title || res.shortPlayName, cover: nuno?.cover || res.coverId,
+          summary: nuno?.synopsis || res.summary, tags: (res.labelList || []).map((t) => t.displayName),
+        };
+        episodes.value = (res.episodeList || []).map((e) => ({
+          chapterId: e.episodeNum, chapterIndex: e.episodeNum - 1,
+          title: `Episode ${e.episodeNum}`, locked: !e.encryptedVideoUrl,
+        }));
+        if (res.lockBegin) lockNote.value = `Gratis episode 1–${res.lockBegin} (dubbing Indonesia); episode ${res.lockBegin + 1}+ terkunci di server.`;
+        break;
+      }
       case 'reelshort': {
         const found = await reelshortWeb.search(id.value);
         const hit = found.find((x) => x.slug === id.value) || found[0];
@@ -203,29 +221,6 @@ const loadData = async () => {
         if (res.subtitleUrl) lockNote.value = 'Subtitle Indonesia (id-ID) tersedia untuk episode ini.';
         break;
       }
-      case 'apishort': {
-        res = await apishort.detail(id.value);
-        data.value = res || {};
-        const eps = await apishort.episodes(id.value);
-        episodes.value = eps.map((e, idx) => ({ ...e, chapterIndex: idx, title: `Episode ${e.episode}` }));
-        break;
-      }
-      case 'dramabos': {
-        res = await dramabosLive.detail(id.value);
-        data.value = res || {};
-        const eps = await dramabosLive.episodes(id.value);
-        episodes.value = eps.map((e, idx) => ({ ...e, chapterIndex: idx, title: `Episode ${e.episode}` }));
-        break;
-      }
-      case 'dramaapi': {
-        res = await dramaapi.detail(id.value);
-        data.value = res || {};
-        const eps = await dramaapi.episodes(id.value);
-        episodes.value = eps.map((e, idx) => ({ ...e, chapterIndex: idx, title: `Episode ${e.episode}` }));
-        break;
-      }
-
-      // ---------- v1.5b: DramaBox — web langsung dramaboxdb.com ----------
       case 'dramabox': {
         res = await dramabox.detail(id.value);
         data.value = res || {};
@@ -239,40 +234,6 @@ const loadData = async () => {
         break;
       }
 
-      // ---------- legacy Dramabos gateway (dead, kept) ----------
-      case 'shortmax-old':
-        res = await shortmax.episodes(id.value);
-        data.value = res?.data || res;
-        episodes.value = res?.data?.episodes || res?.episodes || [];
-        break;
-      case 'melolo':
-        res = await melolo.detail(id.value);
-        data.value = res?.data || res;
-        const videos = res?.data?.videos || res?.videos || [];
-        episodes.value = videos.map((v) => ({ id: v.vid, chapterIndex: v.episode - 1, episode: v.episode }));
-        break;
-      case 'radreel':
-        res = await radreel.detail(id.value);
-        data.value = res?.data || res;
-        try {
-          epRes = await radreel.episodes(id.value);
-          episodes.value = epRes?.data?.episodes || epRes?.data || epRes || [];
-        } catch (e) {}
-        break;
-      case 'meloshort':
-        res = await meloshort.detail(id.value);
-        data.value = res?.data || res;
-        episodes.value = res?.data?.chapters || [];
-        break;
-      case 'netshort':
-        res = await netshort.detail(id.value);
-        data.value = res?.data || res;
-        break;
-      case 'flickreels-old':
-        res = await flickreels.detail(id.value);
-        data.value = res?.data?.detail || res?.data || res;
-        episodes.value = res?.data?.episodes || [];
-        break;
       default:
         error.value = 'Sumber tidak dikenali';
     }
@@ -450,5 +411,6 @@ onMounted(loadData);
   text-decoration: none;
 }
 </style>
+
 
 
