@@ -31,7 +31,7 @@
       <!-- Mirrors (info) & Download -->
       <div class="server-section" v-if="mirrors.length || downloadList.length">
         <h3>Server &amp; Download</h3>
-        <p class="server-note">Video utama diputar dari server Otakudesu (subtitle Indonesia). Kalau macet, coba download di bawah.</p>
+        <p class="server-note">Video utama diputar dari server {{ sourceLabel }} (subtitle Indonesia). Kalau macet, coba download di bawah.</p>
         <div v-if="mirrors.length" class="mirror-list">
           <span v-for="m in mirrors" :key="m.provider + m.quality" class="mirror-chip">{{ m.provider }} {{ m.quality }}</span>
         </div>
@@ -45,7 +45,7 @@
       <div class="episode-nav">
         <router-link 
           v-if="data.hasPrevEpisode && data.prevEpisode"
-          :to="`/watch/anime/${data.prevEpisode.episodeId}`"
+          :to="`/watch/anime/${encodeURIComponent(data.prevEpisode.episodeId)}`"
           class="nav-btn prev"
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -57,7 +57,7 @@
 
         <router-link 
           v-if="data.hasNextEpisode && data.nextEpisode"
-          :to="`/watch/anime/${data.nextEpisode.episodeId}`"
+          :to="`/watch/anime/${encodeURIComponent(data.nextEpisode.episodeId)}`"
           class="nav-btn next"
         >
           Selanjutnya
@@ -70,7 +70,7 @@
 
       <!-- Back to Anime -->
       <div class="back-to-anime" v-if="data.animeId">
-        <router-link :to="`/anime/${data.animeId}`" class="back-link">
+        <router-link :to="`/anime/${encodeURIComponent(data.animeId)}`" class="back-link">
           ← Kembali ke Detail Anime
         </router-link>
       </div>
@@ -81,7 +81,7 @@
 <script setup>
 import { ref, onMounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { anime } from '../api';
+import { anime, oploverz, anichin } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
@@ -94,13 +94,28 @@ const error = ref('');
 
 const mirrors = ref([]);
 const downloadList = ref([]);
+// v1.3 fix: ref ini sempat hilang (dipakai template tapi tak dideklarasi)
+// sehingga semua episode anime error — sekarang dideklarasi.
+const currentStreamUrl = ref('');
+const sourceLabel = ref('Otakudesu');
 
 const loadData = async () => {
   loading.value = true;
   error.value = '';
 
   try {
-    const res = await anime.episode(episodeId.value);
+    // Episode ID ber-prefix sumber ("oploverz:" / "anichin:") -> client itu.
+    let res;
+    if (episodeId.value.startsWith('oploverz:')) {
+      res = await oploverz.episode(episodeId.value);
+      sourceLabel.value = 'Oploverz';
+    } else if (episodeId.value.startsWith('anichin:')) {
+      res = await anichin.episode(episodeId.value);
+      sourceLabel.value = 'Anichin (Donghua)';
+    } else {
+      res = await anime.episode(episodeId.value);
+      sourceLabel.value = 'Otakudesu';
+    }
     data.value = res?.data || res;
 
     // v1.3 (otakudesu-be): stream_url = embed desustream, putar di iframe.
@@ -309,4 +324,5 @@ onMounted(loadData);
 }
 
 </style>
+
 
