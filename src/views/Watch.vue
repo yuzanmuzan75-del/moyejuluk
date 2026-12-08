@@ -154,6 +154,9 @@ import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 import { useSubscription } from '../composables/useSubscription';
 import { Browser } from '@capacitor/browser';
+import { registerPlugin } from '@capacitor/core';
+// v2.3: plugin lokal pemutar WebView dalam aplikasi (NunoDrama).
+const InAppWebView = registerPlugin('InAppWebView');
 import { DOWNLOADABLE_SOURCES, downloadEpisode, findDownload, formatSize } from '../downloads';
 
 const route = useRoute();
@@ -539,16 +542,27 @@ const tryShortMaxDirect = async () => {
   loadVideo();
 };
 
-// v2.2: putar di pemutar resmi NunoDrama — pemutar situs sendiri yang
-// memutar videonya (mendekripsi segmen terproteksi di sisi mereka).
-// Dibuka di Chrome Custom Tab di atas aplikasi (tombol X kembali ke
-// aplikasi), BUKAN iframe (CSP frame-ancestors situs memblokir framing
-// dari origin aplikasi). Hanya episode gratis: tombol disembunyikan
-// bila epLocked; kalau Browser gagal, fallback window.open.
+// v2.3: putar di pemutar resmi NunoDrama DI DALAM aplikasi — WebView layar
+// penuh (NunoPlayerActivity via plugin lokal InAppWebView), bukan Chrome
+// Custom Tab, bukan iframe (CSP frame-ancestors situs memblokir framing
+// dari origin aplikasi). Slide tetap ada di activity itu (geser atas/bawah
+// pindah episode). Kalau plugin gagal, fallback ke Browser.open (v2.2),
+// lalu window.open. Hanya episode gratis: tombol disembunyikan bila
+// epLocked (v2.2 — kunci GoodShort/Nuno tetap dihormati).
 const openNunoPlayer = async () => {
   if (epLocked.value) return;
   const epNumber = Number(episodeParam.value || 0) + 1; // 1-based
   const url = nunoWatchUrl(id.value, epNumber);
+  try {
+    await InAppWebView.open({
+      url,
+      id: String(id.value || ''),
+      episode: epNumber,
+      total: Number(totalEpisodes.value || 0),
+      title: title.value || '',
+    });
+    return;
+  } catch (e) { /* lanjut ke fallback v2.2 */ }
   try { await Browser.open({ url }); }
   catch { window.open(url, '_blank'); }
 };
@@ -1271,6 +1285,7 @@ body.feed-mode .navbar {
   display: none !important;
 }
 </style>
+
 
 
 
