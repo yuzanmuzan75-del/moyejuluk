@@ -51,6 +51,12 @@
       <div v-if="!loading && !error && items.length === 0" class="empty-state">
         <p>Tidak ada komik ditemukan</p>
       </div>
+      <!-- v1.5b: Muat Lebih Banyak (Daftar A-Z, paginasi) -->
+      <div v-if="!loading && !error && items.length > 0 && hasMore" class="load-more">
+        <button class="load-more-btn" @click="loadMore" :disabled="loadingMore">
+          {{ loadingMore ? 'Memuat...' : 'Muat Lebih Banyak' }}
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -80,7 +86,10 @@ const activeSort = ref('latest');
 const activeType = ref('');
 const items = ref([]);
 const loading = ref(false);
+const loadingMore = ref(false);
 const error = ref('');
+const page = ref(1);
+const hasMore = ref(false);
 
 const activeSourceNote = computed(() => {
   const t = sourceTabs.find((x) => x.id === activeSource.value);
@@ -116,6 +125,8 @@ const loadData = async () => {
   loading.value = true;
   error.value = '';
   items.value = [];
+  page.value = 1;
+  hasMore.value = false;
   try {
     let res = [];
     switch (activeSort.value) {
@@ -127,11 +138,34 @@ const loadData = async () => {
     if (activeSort.value !== 'latest' && activeType.value) {
       items.value = items.value.filter((x) => !x.type || x.type.toLowerCase() === activeType.value.toLowerCase());
     }
+    // v1.5b: 'Daftar A-Z' PAGINASI (/daftar-komik/page/N/ atau API
+    // /browse?page=N — 10/halaman via API JSON). Terbaru (40) & Populer
+    // (18) adalah satu halaman dari beranda — tanpa load more.
+    if (activeSort.value === 'list') hasMore.value = items.value.length > 0;
   } catch (e) {
     error.value = 'Gagal memuat komik dari Komikku (komiku.org): ' + (e.message || 'coba lagi.');
     console.error(e);
   } finally {
     loading.value = false;
+  }
+};
+
+// v1.5b: halaman berikut Daftar A-Z (dedup by slug).
+const loadMore = async () => {
+  if (loadingMore.value || !hasMore.value || activeSort.value !== 'list') return;
+  loadingMore.value = true;
+  page.value++;
+  try {
+    const res = await komik.list(activeSource.value, activeType.value, page.value);
+    const list = Array.isArray(res) ? res : [];
+    const seen = new Set(items.value.map((x) => x.slug));
+    for (const it of list) if (!seen.has(it.slug)) items.value.push(it);
+    if (!list.length) hasMore.value = false;
+  } catch (e) {
+    page.value--;
+    console.error(e);
+  } finally {
+    loadingMore.value = false;
   }
 };
 
@@ -176,9 +210,17 @@ onMounted(loadData);
   height: 2px; background: var(--accent); border-radius: 1px;
 }
 .content-container { padding: 0 var(--space-md); }
+.load-more { padding: var(--space-lg) 0; text-align: center; }
+.load-more-btn {
+  padding: var(--space-sm) var(--space-lg);
+  background: var(--bg-card); border-radius: 999px;
+  color: var(--text-primary); font-size: var(--font-size-sm); font-weight: 500;
+}
+.load-more-btn:disabled { opacity: 0.5; }
 .content-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: var(--space-md);
 }
 .empty-state { text-align: center; padding: var(--space-xl); color: var(--text-secondary); }
 </style>
+
 
