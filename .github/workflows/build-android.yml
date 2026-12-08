@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -32,6 +33,7 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+
 
       - name: Make gradlew executable
         run: chmod +x android/gradlew
