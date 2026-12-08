@@ -28,31 +28,16 @@
         </div>
       </div>
 
-      <!-- Quality & Server Selection -->
-      <div class="server-section" v-if="data.server?.qualities?.length">
-        <h3>Pilih Kualitas</h3>
-        <div class="quality-tabs">
-          <button 
-            v-for="quality in data.server.qualities" 
-            :key="quality.title"
-            class="quality-btn"
-            :class="{ active: selectedQuality === quality.title }"
-            @click="selectQuality(quality)"
-          >
-            {{ quality.title }}
-          </button>
+      <!-- Mirrors (info) & Download -->
+      <div class="server-section" v-if="mirrors.length || downloadList.length">
+        <h3>Server &amp; Download</h3>
+        <p class="server-note">Video utama diputar dari server Otakudesu (subtitle Indonesia). Kalau macet, coba download di bawah.</p>
+        <div v-if="mirrors.length" class="mirror-list">
+          <span v-for="m in mirrors" :key="m.provider + m.quality" class="mirror-chip">{{ m.provider }} {{ m.quality }}</span>
         </div>
-
-        <div class="server-list" v-if="currentServers.length">
-          <button 
-            v-for="server in currentServers" 
-            :key="server.serverId"
-            class="server-btn"
-            :class="{ active: selectedServer === server.serverId }"
-            @click="selectServer(server)"
-          >
-            {{ server.title }}
-          </button>
+        <div v-for="dl in downloadList" :key="dl.resolution" class="dl-row">
+          <span class="dl-res">{{ dl.resolution }}</span>
+          <a v-for="u in dl.urls" :key="u.provider + u.url" :href="u.url" target="_blank" rel="noopener" class="dl-link">{{ u.provider }}</a>
         </div>
       </div>
 
@@ -107,31 +92,8 @@ const data = ref(null);
 const loading = ref(true);
 const error = ref('');
 
-const selectedQuality = ref('');
-const selectedServer = ref('');
-const currentServers = ref([]);
-const currentStreamUrl = ref('');
-
-const selectQuality = (quality) => {
-  selectedQuality.value = quality.title;
-  currentServers.value = quality.serverList || [];
-  // Auto-select first server
-  if (currentServers.value.length > 0) {
-    selectServer(currentServers.value[0]);
-  }
-};
-
-const selectServer = async (server) => {
-  selectedServer.value = server.serverId;
-  try {
-    const res = await anime.server(server.serverId);
-    currentStreamUrl.value = res?.data?.url || '';
-  } catch (e) {
-    console.error('Error loading server:', e);
-    // Fallback to default stream
-    currentStreamUrl.value = data.value?.defaultStreamingUrl || '';
-  }
-};
+const mirrors = ref([]);
+const downloadList = ref([]);
 
 const loadData = async () => {
   loading.value = true;
@@ -140,14 +102,12 @@ const loadData = async () => {
   try {
     const res = await anime.episode(episodeId.value);
     data.value = res?.data || res;
-    
-    // Set default stream
+
+    // v1.3 (otakudesu-be): stream_url = embed desustream, putar di iframe.
     currentStreamUrl.value = data.value?.defaultStreamingUrl || '';
-    
-    // Auto-select first quality if available
-    if (data.value?.server?.qualities?.length) {
-      selectQuality(data.value.server.qualities[0]);
-    }
+    mirrors.value = data.value?.mirrors || [];
+    const dl = data.value?.downloadUrls?.mp4 || [];
+    downloadList.value = dl.map((d) => ({ resolution: d.resolution, urls: d.urls || [] }));
   } catch (e) {
     error.value = 'Gagal memuat episode.';
     console.error(e);
@@ -302,4 +262,51 @@ onMounted(loadData);
   font-size: var(--font-size-sm);
   text-decoration: none;
 }
+.server-note {
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  margin-bottom: var(--space-sm);
+  line-height: 1.5;
+}
+
+.mirror-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-sm);
+}
+
+.mirror-chip {
+  padding: 4px 8px;
+  background: var(--bg-card);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.dl-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding: var(--space-sm) 0;
+  border-top: 1px solid var(--bg-card);
+}
+
+.dl-res {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  min-width: 48px;
+}
+
+.dl-link {
+  padding: 4px 10px;
+  background: var(--bg-card);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font-size: var(--font-size-xs);
+  text-decoration: none;
+}
+
 </style>
+
