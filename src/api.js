@@ -836,6 +836,15 @@ export const nunodrama = {
 // khenenk.my.id), jadi iframe dari aplikasi (origin https://localhost)
 // diblokir. Hanya dipakai untuk episode gratis — episode terkunci
 // disaring di Watch.vue (ref epLocked) dan situs sendiri menguncinya.
+// v2.3: cari judul (edisi Bahasa Indonesia) di DramaFren — situs gratis yang
+// menyajikan judul GoodShort (dan platform lain) full episode tanpa koin.
+// Dipakai untuk episode yang terkunci di API resmi (GoodShort dkk.): aplikasi
+// TIDAK membuka kunci apa pun — yang memutar adalah pemutar resmi situs itu
+// sendiri di WebView dalam aplikasi. Mapping judul -> serial dilakukan lewat
+// halaman cari situs (bukan API): https://dramafren.co/id/?s={judul}
+export function dramafrenSearchUrl(title) {
+    return 'https://dramafren.co/id/?s=' + encodeURIComponent(String(title || ''));
+}
 export function nunoWatchUrl(bookId, ep) {
     return `https://nunodrama.my.id/watch/05/${encodeURIComponent(String(bookId || ''))}?ep=${Math.max(1, Number(ep) || 1)}`;
 }
@@ -2011,6 +2020,7 @@ export default {
     prefetchPages, DRAMA_SOURCES,
     anime, oploverz, anichin, komik, komikku, komikindo, KOMIK_SOURCES,
 };
+
 
 
 
