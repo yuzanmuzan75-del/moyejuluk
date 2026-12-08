@@ -49,7 +49,10 @@
       <Loading v-if="loading" text="Memuat komik..." />
       <ErrorState v-else-if="error" :message="error" @retry="loadData" />
       <p v-if="!loading && !error && items.length > 0" class="count-label">{{ items.length }} judul</p>
-      <div v-else class="content-grid">
+      <!-- v1.7: grid TIDAK BOLEH v-else dari count-label (bug v1.6 yang sama
+           seperti Drama.vue — counter naik tapi kartu tidak pernah dirender).
+           Seperti Anime.vue: label v-if, grid tanpa v-else. -->
+      <div class="content-grid">
         <ContentCard
           v-for="item in items"
           :key="getItemKey(item)"
@@ -68,6 +71,11 @@
         <button class="load-more-btn" @click="loadMore" :disabled="loadingMore">
           {{ loadingMore ? 'Memuat...' : 'Muat Lebih Banyak' }}
         </button>
+      </div>
+      <!-- v1.7: halaman berikut gagal -> pesan + coba lagi (jangan diam-diam kosong). -->
+      <div v-if="loadMoreError" class="load-more-error">
+        <p>{{ loadMoreError }}</p>
+        <button class="load-more-btn" @click="loadMore" :disabled="loadingMore">Coba Lagi</button>
       </div>
     </div>
   </div>
@@ -100,6 +108,7 @@ const items = ref([]);
 const loading = ref(false);
 const loadingMore = ref(false);
 const error = ref('');
+const loadMoreError = ref('');
 const page = ref(1);
 const hasMore = ref(false);
 
@@ -136,6 +145,7 @@ const getSubtitle = (item) => {
 const loadData = async () => {
   loading.value = true;
   error.value = '';
+  loadMoreError.value = '';
   items.value = [];
   page.value = 1;
   hasMore.value = false;
@@ -179,10 +189,15 @@ const loadData = async () => {
 };
 
 // v1.5b: halaman berikut Daftar A-Z (dedup by slug).
+// v1.7: gagal -> kembalikan nomor halaman + tampilkan pesan + tombol
+// "Coba Lagi" (sebelumnya gagal diam-diam, hanya console.error);
+// hasMore kini mengikuti ukuran halaman (KomikIndo 100/hal, Komikku
+// 10/hal) — halaman terakhir yang tidak penuh = habis, tombol hilang.
 const loadMore = async () => {
   if (loadingMore.value || !hasMore.value) return;
   if (activeSort.value !== 'list' && !(activeSort.value === 'latest' && activeSource.value === 'komikindo')) return;
   loadingMore.value = true;
+  loadMoreError.value = '';
   page.value++;
   try {
     // v1.6: Terbaru KomikIndo paginasi REST (100/halaman, dedup karena
@@ -195,8 +210,10 @@ const loadMore = async () => {
     const seen = new Set(items.value.map((x) => x.slug));
     for (const it of list) if (!seen.has(it.slug)) items.value.push(it);
     if (!list.length) hasMore.value = false;
+    else hasMore.value = list.length >= (activeSource.value === 'komikindo' ? 100 : 10);
   } catch (e) {
     page.value--;
+    loadMoreError.value = 'Gagal memuat halaman berikut: ' + (e.message || 'coba lagi.');
     console.error(e);
   } finally {
     loadingMore.value = false;
@@ -250,6 +267,8 @@ onMounted(loadData);
 }
 .content-container { padding: 0 var(--space-md); }
 .load-more { padding: var(--space-lg) 0; text-align: center; }
+.load-more-error { padding: 0 0 var(--space-lg); text-align: center; color: var(--text-secondary); font-size: var(--font-size-sm); }
+.load-more-error p { margin-bottom: var(--space-sm); }
 .load-more-btn {
   padding: var(--space-sm) var(--space-lg);
   background: var(--bg-card); border-radius: 999px;
@@ -261,6 +280,7 @@ onMounted(loadData);
 }
 .empty-state { text-align: center; padding: var(--space-xl); color: var(--text-secondary); }
 </style>
+
 
 
 
