@@ -2,29 +2,44 @@
   <div class="komik page">
     <header class="page-header">
       <h1>Komik</h1>
+      <p class="page-sub">Bahasa Indonesia • manga + manhwa + manhua</p>
     </header>
 
-    <!-- Type Tabs -->
+    <!-- Source Tabs: BOTH sources, for update-speed comparison -->
     <div class="tabs">
-      <button 
-        v-for="tab in typeTabs" 
+      <button
+        v-for="tab in sourceTabs"
         :key="tab.id"
         class="tab-btn"
-        :class="{ active: activeType === tab.id }"
-        @click="activeType = tab.id"
+        :class="{ active: activeSource === tab.id }"
+        @click="activeSource = tab.id"
+      >
+        {{ tab.label }}
+      </button>
+    </div>
+    <p class="source-note">{{ activeSourceNote }} — Bandingkan "Terbaru" kedua sumber untuk melihat mana yang paling cepat update.</p>
+
+    <!-- Sort Tabs -->
+    <div class="sub-tabs">
+      <button
+        v-for="tab in sortTabs"
+        :key="tab.id"
+        class="sub-tab-btn"
+        :class="{ active: activeSort === tab.id }"
+        @click="activeSort = tab.id"
       >
         {{ tab.label }}
       </button>
     </div>
 
-    <!-- Sort Tabs -->
-    <div class="sub-tabs">
-      <button 
-        v-for="tab in sortTabs" 
+    <!-- Type Tabs (only for Populer / Daftar) -->
+    <div v-if="activeSort !== 'latest'" class="sub-tabs">
+      <button
+        v-for="tab in typeTabs"
         :key="tab.id"
         class="sub-tab-btn"
-        :class="{ active: activeSort === tab.id }"
-        @click="activeSort = tab.id"
+        :class="{ active: activeType === tab.id }"
+        @click="activeType = tab.id"
       >
         {{ tab.label }}
       </button>
@@ -37,15 +52,15 @@
       <div v-else class="content-grid">
         <ContentCard
           v-for="item in items"
-          :key="item.manga_id || item.slug"
-          :to="`/komik/${encodeURIComponent(item.manga_id || item.slug)}`"
-          :poster="item.cover_image_url || item.cover || item.image"
+          :key="getItemKey(item)"
+          :to="getItemLink(item)"
+          :poster="item.image || item.cover"
           :title="item.title"
-          :badge="getType(item)"
-          :subtitle="item.latest_chapter_number ? `Ch. ${item.latest_chapter_number}` : (item.chapter || item.lastChapter)"
+          :badge="item.type || ''"
+          :subtitle="getSubtitle(item)"
         />
       </div>
-      <div v-if="!loading && items.length === 0" class="empty-state">
+      <div v-if="!loading && !error && items.length === 0" class="empty-state">
         <p>Tidak ada komik ditemukan</p>
       </div>
     </div>
@@ -53,144 +68,118 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from 'vue';
-import { komik } from '../api';
+import { ref, computed, watch, onMounted } from 'vue';
+import { komik, KOMIK_SOURCES } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
+const sourceTabs = KOMIK_SOURCES;
+const sortTabs = [
+  { id: 'latest', label: 'Terbaru' },
+  { id: 'popular', label: 'Populer' },
+  { id: 'list', label: 'Daftar A–Z' },
+];
 const typeTabs = [
+  { id: '', label: 'Semua' },
+  { id: 'manga', label: 'Manga' },
   { id: 'manhwa', label: 'Manhwa' },
   { id: 'manhua', label: 'Manhua' },
-  { id: 'manga', label: 'Manga' },
 ];
 
-const sortTabs = [
-  { id: 'recommended', label: 'Rekomendasi' },
-  { id: 'popular', label: 'Populer' },
-  { id: 'latest', label: 'Terbaru' },
-];
-
-const activeType = ref('manhwa');
-const activeSort = ref('recommended');
+const activeSource = ref('komikku');
+const activeSort = ref('latest');
+const activeType = ref('');
 const items = ref([]);
 const loading = ref(false);
 const error = ref('');
 
-const getType = (item) => {
-  if (item.type) return item.type;
-  if (item.taxonomy?.Format?.[0]?.name) return item.taxonomy.Format[0].name;
-  return activeType.value;
+const activeSourceNote = computed(() => {
+  const t = sourceTabs.find((x) => x.id === activeSource.value);
+  return t ? `${t.label} (${t.base}) — ${t.note}` : '';
+});
+
+const getItemKey = (item) => `${item.kind || 'comic'}:${item.slug}`;
+const getItemLink = (item) => {
+  // Latest-chapter items open the chapter reader directly (fastest-update check).
+  if (item.kind === 'chapter') return `/read/${encodeURIComponent(item.slug)}/${encodeURIComponent(item.slug)}?s=${activeSource.value}`;
+  return `/komik/${encodeURIComponent(item.slug)}?s=${activeSource.value}`;
+};
+const getSubtitle = (item) => {
+  if (item.kind === 'chapter') {
+    const ch = item.chapter ? `Ch. ${item.chapter}` : '';
+    const upd = item.updated ? ` • ${item.updated}` : '';
+    return (ch + upd).trim() || 'Baru update';
+  }
+  return item.updated || '';
 };
 
 const loadData = async () => {
   loading.value = true;
   error.value = '';
   items.value = [];
-
   try {
-    let res;
+    let res = [];
     switch (activeSort.value) {
-      case 'recommended':
-        res = await komik.recommended(activeType.value);
-        break;
-      case 'popular':
-        res = await komik.popular();
-        break;
-      case 'latest':
-        res = await komik.latest('project');
-        break;
+      case 'latest': res = await komik.latest(activeSource.value); break;
+      case 'popular': res = await komik.popular(activeSource.value); break;
+      case 'list': res = await komik.list(activeSource.value, activeType.value, 1); break;
     }
-    items.value = res.data || res || [];
+    items.value = Array.isArray(res) ? res : [];
+    if (activeSort.value !== 'latest' && activeType.value) {
+      items.value = items.value.filter((x) => !x.type || x.type.toLowerCase() === activeType.value.toLowerCase());
+    }
   } catch (e) {
-    error.value = 'Gagal memuat komik. Silakan coba lagi.';
+    error.value = 'Gagal memuat komik dari ' + (activeSource.value === 'komikku' ? 'Komikku (komiku.org)' : 'ZeroneWatch (komiku.com)') + ': ' + (e.message || 'coba lagi.');
     console.error(e);
   } finally {
     loading.value = false;
   }
 };
 
-watch([activeType, activeSort], loadData);
+watch([activeSource, activeSort, activeType], loadData);
 onMounted(loadData);
 </script>
 
 <style scoped>
 .page-header {
-  padding: var(--space-lg) var(--space-md);
+  padding: var(--space-lg) var(--space-md) var(--space-sm);
   padding-top: calc(var(--space-lg) + env(safe-area-inset-top, 0));
 }
-
-.page-header h1 {
-  font-size: var(--font-size-xl);
-  font-weight: 600;
-}
-
+.page-header h1 { font-size: var(--font-size-xl); font-weight: 600; }
+.page-sub { font-size: var(--font-size-sm); color: var(--text-secondary); margin-top: 2px; }
 .tabs {
-  display: flex;
-  gap: var(--space-sm);
-  padding: 0 var(--space-md);
-  margin-bottom: var(--space-sm);
+  display: flex; gap: var(--space-sm); padding: 0 var(--space-md);
+  margin-bottom: var(--space-xs);
 }
-
 .tab-btn {
-  flex: 1;
-  padding: var(--space-sm) var(--space-md);
-  background: var(--bg-card);
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
+  flex: 1; padding: var(--space-sm) var(--space-md);
+  background: var(--bg-card); border-radius: var(--radius-md);
+  color: var(--text-secondary); font-size: var(--font-size-sm); font-weight: 500;
   transition: all var(--transition-fast);
 }
-
-.tab-btn.active {
-  background: var(--accent);
-  color: white;
+.tab-btn.active { background: var(--accent); color: white; }
+.source-note {
+  padding: 0 var(--space-md); margin-bottom: var(--space-md);
+  font-size: var(--font-size-xs); color: var(--text-secondary); line-height: 1.5;
 }
-
 .sub-tabs {
-  display: flex;
-  gap: var(--space-md);
-  padding: var(--space-sm) var(--space-md);
-  margin-bottom: var(--space-md);
+  display: flex; gap: var(--space-md); padding: var(--space-sm) var(--space-md);
+  margin-bottom: var(--space-md); overflow-x: auto; scrollbar-width: none;
 }
-
+.sub-tabs::-webkit-scrollbar { display: none; }
 .sub-tab-btn {
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  transition: color var(--transition-fast);
-  position: relative;
+  color: var(--text-muted); font-size: var(--font-size-sm); font-weight: 500;
+  transition: color var(--transition-fast); position: relative; white-space: nowrap;
 }
-
-.sub-tab-btn.active {
-  color: var(--text-primary);
-}
-
+.sub-tab-btn.active { color: var(--text-primary); }
 .sub-tab-btn.active::after {
-  content: '';
-  position: absolute;
-  bottom: -4px;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--accent);
-  border-radius: 1px;
+  content: ''; position: absolute; bottom: -4px; left: 0; right: 0;
+  height: 2px; background: var(--accent); border-radius: 1px;
 }
-
-.content-container {
-  padding: 0 var(--space-md);
-}
-
+.content-container { padding: 0 var(--space-md); }
 .content-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-  gap: var(--space-md);
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: var(--space-md);
 }
-
-.empty-state {
-  text-align: center;
-  padding: var(--space-xl);
-  color: var(--text-secondary);
-}
+.empty-state { text-align: center; padding: var(--space-xl); color: var(--text-secondary); }
 </style>
