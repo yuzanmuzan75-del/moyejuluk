@@ -18,7 +18,7 @@
             <h2 class="hero-title">{{ getTitle(item) }}</h2>
             <p class="hero-desc">{{ getDescription(item) }}</p>
             <router-link 
-              :to="`/drama/dramabox/${item.bookId || item.id}`" 
+              :to="`/drama/goodshort/${item.bookId || item.id}`" 
               class="hero-btn"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
@@ -83,7 +83,7 @@
         <ContentCard
           v-for="item in dramaTrending.slice(0, 12)"
           :key="item.bookId || item.id"
-          :to="`/drama/dramabox/${item.bookId || item.id}?poster=${encodeURIComponent(getImage(item))}`"
+          :to="`/drama/goodshort/${item.bookId || item.id}?poster=${encodeURIComponent(getImage(item))}`"
           :poster="getImage(item)"
           :title="getTitle(item)"
         />
@@ -96,6 +96,28 @@
 
 
 
+    <!-- Baru Update (GoodShort Terbaru) -->
+    <section class="content-section">
+      <div class="section-header">
+        <h2 class="section-title">Baru Update</h2>
+        <router-link to="/drama" class="see-all">Lihat Semua</router-link>
+      </div>
+      <div class="horizontal-scroll" v-if="!loading.latest">
+        <div class="scroll-spacer"></div>
+        <ContentCard
+          v-for="item in dramaLatest.slice(0, 12)"
+          :key="item.bookId || item.id"
+          :to="`/drama/goodshort/${item.bookId || item.id}?poster=${encodeURIComponent(getImage(item))}`"
+          :poster="getImage(item)"
+          :title="getTitle(item)"
+        />
+      </div>
+      <div class="horizontal-scroll" v-else>
+        <div class="scroll-spacer"></div>
+        <div v-for="i in 5" :key="i" class="skeleton card-skeleton"></div>
+      </div>
+    </section>
+
     <!-- Komik Populer -->
     <section class="content-section">
       <div class="section-header">
@@ -106,11 +128,11 @@
         <div class="scroll-spacer"></div>
         <ContentCard
           v-for="item in komikPopular.slice(0, 12)"
-          :key="item.manga_id || item.id"
+          :key="item.slug || item.manga_id || item.id"
           :to="`/komik/${encodeURIComponent(item.manga_id || item.id)}`"
-          :poster="item.cover_image_url || item.cover"
+          :poster="item.image || item.cover_image_url || item.cover"
           :title="item.title"
-          :badge="item.taxonomy?.Format?.[0]?.name || 'Manhwa'"
+          :badge="item.type || item.taxonomy?.Format?.[0]?.name || ''"
         />
       </div>
       <div class="horizontal-scroll" v-else>
@@ -123,11 +145,12 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue';
-import { dramabox, komik } from '../api';
+import { goodshort, komik } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 
 const featuredDramas = ref([]);
 const dramaTrending = ref([]);
+const dramaLatest = ref([]);
 
 const komikPopular = ref([]);
 const currentSlide = ref(0);
@@ -135,6 +158,7 @@ let slideInterval = null;
 
 const loading = ref({
   drama: true,
+  latest: true,
   komik: true,
 });
 
@@ -147,7 +171,7 @@ const getTitle = (item) => {
 };
 
 const getDescription = (item) => {
-  const intro = item.introduction || item.desc || item.description || '';
+  const intro = item.introduction || item.desc || item.description || item.synopsis || '';
   return intro.length > 100 ? intro.slice(0, 100) + '...' : intro;
 };
 
@@ -161,25 +185,23 @@ const startAutoSlide = () => {
 };
 
 onMounted(async () => {
-  // Load Drama from DramaBos
+  // Drama Trending + Baru Update from GoodShort (live, Indonesian)
   try {
-    const dramaRes = await dramabox.trending(1);
-    const list = dramaRes?.data?.list || dramaRes?.data || dramaRes || [];
-    dramaTrending.value = Array.isArray(list) ? list : [];
+    const home = await goodshort.home();
+    dramaTrending.value = home.trending || [];
+    dramaLatest.value = home.latest || [];
     featuredDramas.value = dramaTrending.value.slice(0, 5);
     startAutoSlide();
   } catch (e) {
     console.error('Drama error:', e);
   } finally {
     loading.value.drama = false;
+    loading.value.latest = false;
   }
 
-
-
-  // Load Komik from Sansekai
+  // Komik Populer from Komikku (komiku.org)
   try {
-    const komikRes = await komik.popular();
-    komikPopular.value = komikRes?.data || komikRes || [];
+    komikPopular.value = await komik.popular('komikku');
   } catch (e) {
     console.error('Komik error:', e);
   } finally {
@@ -456,3 +478,4 @@ onUnmounted(() => {
   }
 }
 </style>
+
