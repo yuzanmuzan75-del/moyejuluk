@@ -70,7 +70,10 @@ function stripTags(s) {
 }
 function decodeEnt(s) {
     return String(s || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'")
-        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ');
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+        .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+        .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => String.fromCharCode(parseInt(n, 16)))
+        .replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&hellip;/g, '…').replace(/&mdash;/g, '—');
 }
 // Compact MD5 (RFC 1321) — needed for FreeReels signing (WebCrypto has no MD5).
 export function md5Hex(input) {
@@ -777,10 +780,19 @@ export const DRAMA_SOURCES = [
 //  rizalord/samehadaku-api + samehadaku-care no homepage);
 //  samehadaku.mba is JS-gated, v1/v2.samehadaku.how Cloudflare
 //  403 (tested 2026-12-08). NOT usable from the app.
-// Wajik-anime-api (Vercel, wajik45/wajik-anime-api): only /search
-//  works (HTTP 200); home/ongoing/detail/episode all 403
-//  (otakudesu.blog blocks its IP) — used ONLY as search fallback.
+// Wajik-anime-api (Vercel, wajik45/wajik-anime-api): the OTAKUDESU
+//  prefix only has /search working (home/ongoing/detail/episode
+//  all 403 — otakudesu.blog blocks its IP) — used ONLY as search
+//  fallback. The OPLOVERZ prefix works fully (see `oploverz`
+//  below). SAMEHADAKU via wajik: routes ONLY "/" — no usable
+//  endpoints. KURAMANIME via wajik: /home 403. Both NOT usable.
+//  Samehadaku direct (samehadaku.mba) is JS-gated, v1/v2
+//  .samehadaku.how Cloudflare 403 (tested 2026-12-08).
 // Sankavollerei (old): HTML bot-check, dead — removed in v1.3.
+// Melolo web (melolo.com): NOT included — episode MP4 has English
+//  burned-in subtitles (frame checked 2026-12-08) and no subtitle
+//  track; Indonesian content lives only in the Play Store app's
+//  backend, not reachable from the web. See progress.md.
 // ============================================================
 const OTB_ANIME = 'https://api.otakudesu.natee.my.id/api/v1/anime';
 const WAJIK_SEARCH = 'https://wajik-anime-api.vercel.app/otakudesu/search?q=';
@@ -873,6 +885,269 @@ export const anime = {
     async batch(slug) {
         const d = (await httpJson(`${OTB_ANIME}/batch/${encodeURIComponent(slug)}`)).data;
         return { data: d };
+    },
+};
+
+// ============================================================
+// ANIME — Oploverz via wajik-anime-api (wajik45/wajik-anime-api)
+// Hosted JSON API, no key, no login, subtitle Indonesia.
+// Base: https://wajik-anime-api.vercel.app/oploverz
+// Verified LIVE 2026-12-08 ~19:00 WIB (curl): home 200 (One Piece
+//  Ep 1180, Black Clover S2 Ep 10), search?q=naruto 200 (Naruto
+//  movies), detail + episode 200 (streamingUrl upbolt.to embed,
+//  synopsis Indonesia, prev/next, download links).
+// IDs are prefixed "oploverz:" so AnimeDetail/AnimeWatch can route
+// them (router has a single :id param, no source param).
+// ============================================================
+const WAJIK_OP = 'https://wajik-anime-api.vercel.app/oploverz';
+function opSlugFromHref(href) {
+    const m = String(href || '').match(/https?:\/\/[^/]+\/(.+?)\/?$/);
+    return m ? m[1] : '';
+}
+function opNormHomeItem(x) {
+    if (!x || !x.href) return null;
+    const epSlug = opSlugFromHref(x.href);
+    return {
+        animeId: 'oploverz:' + epSlug, slug: 'oploverz:' + epSlug, title: x.title || '',
+        poster: x.poster || '', score: '', episodes: x.episode || '',
+        releaseDay: '', status: x.status || '', type: x.type || '',
+        watchId: 'oploverz:' + epSlug,
+    };
+}
+function opNormSearchItem(x) {
+    if (!x || !x.slug) return null;
+    return {
+        animeId: 'oploverz:' + x.slug, slug: 'oploverz:' + x.slug, title: x.title || '',
+        poster: x.poster || '', score: '', episodes: '', releaseDay: '',
+        status: x.status || '', type: x.type || '',
+    };
+}
+export const oploverz = {
+    async home() {
+        const d = (await httpJson(`${WAJIK_OP}/home`)).data || {};
+        const list = (d.popularToday?.animeList || []).map(opNormHomeItem).filter(Boolean);
+        return { data: { animeList: list } };
+    },
+    async search(q) {
+        const d = (await httpJson(`${WAJIK_OP}/search?q=${encodeURIComponent(q)}`)).data || {};
+        const list = (d.animeList || []).map(opNormSearchItem).filter(Boolean);
+        return { data: { animeList: list } };
+    },
+    async detail(slug) {
+        const clean = String(slug || '').replace(/^oploverz:/, '');
+        const det = (await httpJson(`${WAJIK_OP}/anime/${encodeURIComponent(clean)}`)).data?.details || {};
+        return {
+            data: {
+                title: det.title, slug: 'oploverz:' + clean, poster: det.poster || '',
+                score: det.rating || '', episodes: String((det.episodeList || []).length || ''),
+                type: det.type || '', status: det.status || '',
+                genreList: (det.genres || []).map((g) => ({ title: g, genreId: slugify(g) })),
+                synopsis: { paragraphs: det.synopsis?.paragraphList || [] },
+                episodeList: (det.episodeList || []).map((e) => ({
+                    episodeId: 'oploverz:' + opSlugFromHref(e.href),
+                    eps: Number(String(e.episode || '').replace(/\D/g, '')) || 0,
+                    title: e.title || '',
+                })),
+                batch: null, recommendations: [],
+            },
+        };
+    },
+    async episode(slug) {
+        const clean = String(slug || '').replace(/^oploverz:/, '');
+        const det = (await httpJson(`${WAJIK_OP}/episode/${encodeURIComponent(clean)}`)).data?.details || {};
+        const epId = (href) => (href ? 'oploverz:' + opSlugFromHref(href) : null);
+        const dl = (det.download || []).flatMap((g) => (g.qualityList || []).map((q) => ({
+            resolution: q.title, urls: (q.urlList || []).map((u) => ({ provider: u.title, url: u.url })),
+        })));
+        return {
+            data: {
+                title: det.title || clean, animeId: det.seriesSlug ? 'oploverz:' + det.seriesSlug : '',
+                defaultStreamingUrl: det.streamingUrl || '',
+                mirrors: [], downloadUrls: { mp4: dl },
+                hasNextEpisode: !!det.hasNextEpisode,
+                nextEpisode: det.nextEpisode?.href ? { episodeId: epId(det.nextEpisode.href) } : null,
+                hasPrevEpisode: !!det.hasPrevEpisode,
+                prevEpisode: det.prevEpisode?.href ? { episodeId: epId(det.prevEpisode.href) } : null,
+            },
+        };
+    },
+};
+
+// ============================================================
+// ANIME — Anichin donghua, direct scrape of anichin.moe
+// (WordPress site, subtitle Indonesia, free, no key, no login).
+// Verified LIVE 2026-12-08 ~19:00 WIB (curl, Android UA):
+//  home 200 (37 article.bs latest episodes), search ?s=martial
+//  200 (10 series), detail /shrouding-the-heavens/ 200 (195 eps),
+//  episode page 200 (mirror <select> 11 options, base64 iframe:
+//  OK.ru embed first). Parsing is regex-based (no DOM in app),
+//  same style as the Komikku HTML fallback.
+//  anichin.bio / .club / .one are landing/SEO pages or mirrors
+//  without usable listings; anichin.cafe dead (HTTP 000 from VM);
+//  hosted demo APIs anichin-api-nine.vercel.app + api.farellvpn
+//  .engineer dead (HTTP 000); samehadaku-care/anichin-rest-api is
+//  a TRIAL-key API (TRIAL-ANICHIN-2026) — NOT used as main source.
+// ============================================================
+const ANI_BASE = 'https://anichin.moe';
+const aniHeaders = { 'User-Agent': UA_ANDROID, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8' };
+function aniAbs(u) {
+    if (!u) return '';
+    if (u.startsWith('//')) return 'https:' + u;
+    if (u.startsWith('/')) return ANI_BASE + u;
+    return u;
+}
+function aniSlugFromHref(href) {
+    return String(href || '').replace(/^https?:\/\/[^/]+/, '').replace(/^\/+|\/+$/g, '');
+}
+function aniImgFromTag(tag) {
+    const t = tag || '';
+    const m = t.match(/data-lazy-src="([^"]+)"/i) || t.match(/data-src="([^"]+)"/i) || t.match(/src="([^"]+)"/i);
+    return m ? m[1] : '';
+}
+function parseAnichinCards(html) {
+    const out = [];
+    const re = /<article[^>]*class="[^"]*bs[^"]*"[^>]*>([\s\S]*?)<\/article>/gi;
+    let m;
+    while ((m = re.exec(html || '')) !== null) {
+        const b = m[1];
+        const href = (b.match(/<a[^>]+href="([^"]+)"/i) || [])[1] || '';
+        const rawTitle = (b.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i) || [])[1] || '';
+        const title = decodeEnt(stripTags(rawTitle));
+        const imgTag = (b.match(/<img[^>]*>/i) || [])[0] || '';
+        const img = aniAbs(aniImgFromTag(imgTag));
+        const ep = decodeEnt(stripTags((b.match(/class="epx"[^>]*>([^<]*)</i) || [])[1] || ''));
+        const type = decodeEnt(stripTags((b.match(/class="typez"[^>]*>([^<]*)</i) || [])[1] || ''));
+        if (title && href) out.push({ title, href, img, ep, type });
+    }
+    return out;
+}
+function parseAnichinDetail(html) {
+    const h = html || '';
+    const title = decodeEnt(stripTags((h.match(/<h1[^>]*class="entry-title"[^>]*>([\s\S]*?)<\/h1>/i) || [])[1] || ''));
+    const thumbTag = (h.match(/class="thumbook"[^>]*>[\s\S]*?<img[^>]*>/i) || h.match(/class="thumb"[^>]*>[\s\S]*?<img[^>]*>/i) || [])[0] || '';
+    const thumb = aniAbs(aniImgFromTag(thumbTag));
+    const syn = decodeEnt(stripTags((h.match(/class="[^"]*\bsynp\b[^"]*"[^>]*>[\s\S]*?class="entry-content"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || ''));
+    const genres = [];
+    const gBlock = (h.match(/class="genxed"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || '';
+    const gRe = /<a[^>]*>([^<]+)<\/a>/gi;
+    let gm;
+    while ((gm = gRe.exec(gBlock)) !== null) { const t = decodeEnt(gm[1].trim()); if (t) genres.push(t); }
+    const episodes = [];
+    // Scope to the .eplister <ul> first: a document-wide <li> regex would
+    // swallow nav <li> items before the episode list.
+    const eplBlock = (h.match(/class="eplister"[^>]*>([\s\S]*?)<\/ul>/i) || [])[1] || '';
+    const liRe = /<li[^>]*>([\s\S]*?)<\/li>/gi;
+    let lm;
+    while ((lm = liRe.exec(eplBlock)) !== null) {
+        const b = lm[1];
+        const href = (b.match(/<a[^>]+href="([^"]+)"/i) || [])[1] || '';
+        const num = (b.match(/class="epl-num">([^<]*)</i) || [])[1] || '';
+        const title = decodeEnt((b.match(/class="epl-title">([^<]*)</i) || [])[1] || '');
+        const date = (b.match(/class="epl-date">([^<]*)</i) || [])[1] || '';
+        if (href && num) episodes.push({ href, num: num.trim(), title: title.trim(), date: date.trim() });
+    }
+    return { title, thumb, synopsis: syn, genres, episodes };
+}
+function aniDecodeEmbed(value) {
+    if (!value) return '';
+    let s = String(value).trim();
+    if (!s || s === '#') return '';
+    const ifm = s.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+    if (ifm) return ifm[1];
+    if (/^[A-Za-z0-9+/=]+$/.test(s) && s.length > 20) {
+        try {
+            const dec = (typeof atob === 'function' ? atob(s) : Buffer.from(s, 'base64').toString('utf8'));
+            const dIfm = dec.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+            if (dIfm) return dIfm[1];
+            if (/^https?:\/\//.test(dec.trim())) return dec.trim();
+        } catch { /* keep original */ }
+    }
+    return /^https?:\/\//.test(s) ? s : '';
+}
+function parseAnichinEpisode(html) {
+    const h = html || '';
+    const title = decodeEnt(stripTags((h.match(/<h1[^>]*class="entry-title"[^>]*>([\s\S]*?)<\/h1>/i) || h.match(/<h2[^>]*itemprop="partOfSeries"[^>]*>([\s\S]*?)<\/h2>/i) || [])[1] || ''));
+    const embeds = [];
+    const sel = (h.match(/<select[^>]*class="mirror"[^>]*>([\s\S]*?)<\/select>/i) || [])[1] || '';
+    const oRe = /<option[^>]*value="([^"]*)"[^>]*>([^<]*)<\/option>/gi;
+    let om;
+    while ((om = oRe.exec(sel)) !== null) {
+        const src = aniDecodeEmbed(om[1]);
+        if (src && !embeds.some((e) => e.src === src)) embeds.push({ name: decodeEnt(om[2].trim()) || 'Server', src });
+    }
+    if (!embeds.length) {
+        const fRe = /<iframe[^>]+src="([^"]+)"/gi;
+        let fm;
+        while ((fm = fRe.exec(h)) !== null) {
+            if (!embeds.some((e) => e.src === fm[1])) embeds.push({ name: 'Server', src: fm[1] });
+        }
+    }
+    return { title, embeds };
+}
+export const anichin = {
+    async home() {
+        const html = await httpText(`${ANI_BASE}/`, { headers: aniHeaders });
+        const cards = parseAnichinCards(html);
+        const list = cards.map((c) => {
+            const epSlug = aniSlugFromHref(c.href);
+            return {
+                animeId: 'anichin:' + epSlug, slug: 'anichin:' + epSlug, title: c.title,
+                poster: c.img, score: '', episodes: c.ep || '', releaseDay: '', status: '',
+                type: c.type || '', watchId: 'anichin:' + epSlug,
+            };
+        });
+        return { data: { animeList: list } };
+    },
+    async search(q) {
+        const html = await httpText(`${ANI_BASE}/?s=${encodeURIComponent(q)}`, { headers: aniHeaders });
+        const cards = parseAnichinCards(html);
+        const list = cards.map((c) => {
+            const slug = aniSlugFromHref(c.href);
+            return {
+                animeId: 'anichin:' + slug, slug: 'anichin:' + slug, title: c.title,
+                poster: c.img, score: '', episodes: c.ep || '', releaseDay: '', status: '',
+                type: c.type || '',
+            };
+        });
+        return { data: { animeList: list } };
+    },
+    async detail(slug) {
+        const clean = String(slug || '').replace(/^anichin:/, '');
+        const html = await httpText(`${ANI_BASE}/${encodeURIComponent(clean)}/`, { headers: aniHeaders });
+        const d = parseAnichinDetail(html);
+        if (!d.title && !d.episodes.length) throw new Error('Detail Anichin tidak ditemukan');
+        return {
+            data: {
+                title: d.title, slug: 'anichin:' + clean, poster: d.thumb,
+                score: '', episodes: String(d.episodes.length),
+                type: 'Donghua', status: '',
+                genreList: d.genres.map((g) => ({ title: g, genreId: slugify(g) })),
+                synopsis: { paragraphs: d.synopsis ? [d.synopsis] : [] },
+                episodeList: d.episodes.map((e) => ({
+                    episodeId: 'anichin:' + aniSlugFromHref(e.href),
+                    eps: Number(String(e.num || '').replace(/\D/g, '')) || 0,
+                    title: e.title || '',
+                })),
+                batch: null, recommendations: [],
+            },
+        };
+    },
+    async episode(slug) {
+        const clean = String(slug || '').replace(/^anichin:/, '');
+        const html = await httpText(`${ANI_BASE}/${encodeURIComponent(clean)}/`, { headers: aniHeaders });
+        const ep = parseAnichinEpisode(html);
+        if (!ep.embeds.length) throw new Error('Video Anichin tidak ditemukan');
+        const seriesSlug = clean.replace(/-episode-\d+-subtitle-indonesia\/?$/, '');
+        return {
+            data: {
+                title: ep.title || clean, animeId: 'anichin:' + seriesSlug,
+                defaultStreamingUrl: ep.embeds[0].src,
+                mirrors: ep.embeds.map((e) => ({ provider: e.name, quality: '' })),
+                downloadUrls: {},
+                hasNextEpisode: false, nextEpisode: null,
+                hasPrevEpisode: false, prevEpisode: null,
+            },
+        };
     },
 };
 
@@ -1183,12 +1458,13 @@ export async function getAllDramas(page = 1) {
 }
 
 // Test-only export of the komik HTML parsers (used by the Node test harness).
-export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList };
+export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList, parseAnichinCards, parseAnichinDetail, parseAnichinEpisode, aniDecodeEmbed, aniSlugFromHref, opSlugFromHref };
 
 export default {
     dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort,
     goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
     apishort, dramabosLive, dramaapi, settings, DRAMA_SOURCES,
-    anime, komik, komikku, KOMIK_SOURCES, getAllDramas,
+    anime, oploverz, anichin, komik, komikku, KOMIK_SOURCES, getAllDramas,
 };
+
 
