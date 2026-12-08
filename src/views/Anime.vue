@@ -67,6 +67,7 @@
             :title="item.title"
             :episode="getEpisodeText(item)"
             :badge="item.score ? `⭐${item.score}` : item.releaseDay"
+            :fetch-referer="activeSource === 'anichin' ? 'https://anichin.moe/' : ''"
           />
         </div>
         
@@ -89,6 +90,7 @@
               :to="`/anime/${encodeURIComponent(item.slug)}`"
               :poster="item.poster"
               :title="item.title"
+              :fetch-referer="activeSource === 'anichin' ? 'https://anichin.moe/' : ''"
             />
           </div>
         </div>
@@ -165,6 +167,32 @@ const items = ref([]);
 const scheduleData = ref([]);
 const genreOptions = ref([]);
 const genreSlug = ref('');
+// v1.5: Oploverz directory — full list (450 titles) kept here; only
+// 30 are shown at a time so poster fetching stays bounded.
+const directoryAll = ref([]);
+const DIR_PAGE_SIZE = 30;
+let dirGen = 0;
+// v1.5: the wajik directory endpoint returns title/slug/href ONLY —
+// no poster field — so the whole A–Z list rendered black. Fetch each
+// visible item's poster via its detail page (cached in api.js), max 6
+// parallel, in the background. Stale batches (tab switched) are dropped.
+const ensureDirectoryPosters = async (batch) => {
+  const gen = dirGen;
+  const missing = batch.filter((it) => !it.poster);
+  let i = 0;
+  const workers = Array.from({ length: 6 }, async () => {
+    while (i < missing.length) {
+      if (gen !== dirGen) return;
+      const it = missing[i++];
+      try {
+        const p = await oploverz.posterFor(it.animeId || it.slug);
+        if (gen !== dirGen) return;
+        it.poster = p;
+      } catch { /* keep the placeholder */ }
+    }
+  });
+  await Promise.all(workers);
+};
 
 const linkFor = (item) => {
   if (item.watchId) return `/watch/anime/${encodeURIComponent(item.watchId)}`;
@@ -210,6 +238,8 @@ const loadData = async () => {
   error.value = '';
   items.value = [];
   scheduleData.value = [];
+  directoryAll.value = [];
+  dirGen++; // batalkan batch poster directory yang masih jalan
   hasMore.value = false;
 
   try {
@@ -231,9 +261,14 @@ const loadData = async () => {
     }
     if (activeSource.value === 'oploverz') {
       if (activeTab.value === 'directory') {
+        // v1.5: directory = 450 judul tanpa poster dari API — tampilkan
+        // 30 pertama, sisanya lewat "Muat Lebih Banyak"; poster tiap
+        // batch diambil di background (lihat ensureDirectoryPosters).
         const res = await oploverz.directory();
-        items.value = res?.data?.animeList || [];
-        hasMore.value = false;
+        directoryAll.value = res?.data?.animeList || [];
+        items.value = directoryAll.value.slice(0, DIR_PAGE_SIZE);
+        hasMore.value = directoryAll.value.length > items.value.length;
+        ensureDirectoryPosters(items.value);
       } else {
         const res = await oploverz.home();
         items.value = res?.data?.animeList || [];
@@ -268,7 +303,12 @@ const loadMore = async () => {
   try {
     let res;
     let newItems = [];
-    if (activeSource.value === 'anichin') {
+    if (activeSource.value === 'oploverz' && activeTab.value === 'directory') {
+      // v1.5: halaman berikut dari daftar A-Z (30 judul) + poster batch-nya.
+      newItems = directoryAll.value.slice(items.value.length, items.value.length + DIR_PAGE_SIZE);
+      hasMore.value = items.value.length + newItems.length < directoryAll.value.length;
+      ensureDirectoryPosters(newItems);
+    } else if (activeSource.value === 'anichin') {
       if (activeTab.value === 'complete') res = await anichin.complete(page.value);
       else if (activeTab.value === 'genre') res = await anichin.genreList(genreSlug.value, page.value);
       else res = await anichin.home(page.value);
@@ -441,3 +481,4 @@ onMounted(() => {
   font-weight: 600;
 }
 </style>
+
