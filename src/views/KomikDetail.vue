@@ -14,12 +14,17 @@
     
     <template v-else-if="data">
       <div class="detail-hero">
-        <img 
-          v-if="posterUrl" 
-          :src="posterUrl" 
+        <img
+          v-if="posterUrl && !posterFailed"
+          :src="posterUrl"
           :alt="data.title"
           class="hero-poster"
+          referrerpolicy="no-referrer"
+          @error="posterFailed = true"
         />
+        <div v-else class="hero-poster hero-poster-fallback">
+          <span>{{ (data.title || '?').charAt(0) }}</span>
+        </div>
         <div class="hero-info">
           <h2 class="hero-title">{{ data.title }}</h2>
           <p v-if="data.status" class="hero-badge">{{ data.status }}</p>
@@ -88,6 +93,7 @@ const id = props.id || route.params.id;
 const source = route.query.s || 'komikku';
 
 const data = ref(null);
+const posterFailed = ref(false);
 const chapters = ref([]);
 const loading = ref(true);
 const error = ref('');
@@ -130,6 +136,7 @@ const loadData = async () => {
   error.value = '';
 
   try {
+    posterFailed.value = false;
     const d = await komik.detail(source, id);
     data.value = d || {};
     chapters.value = d?.chapters || [];
@@ -171,6 +178,16 @@ onMounted(loadData);
   display: flex;
   gap: var(--space-md);
   padding: var(--space-md);
+}
+
+.hero-poster-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 40px;
+  font-weight: 600;
 }
 
 .hero-poster {
@@ -289,4 +306,5 @@ onMounted(loadData);
   text-decoration: none;
 }
 </style>
+
 
