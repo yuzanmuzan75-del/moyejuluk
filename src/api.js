@@ -661,6 +661,11 @@ export const nunodrama = {
         const html = await httpText(`${NUNO_BASE}/?p=05`, { headers: nunoHeaders });
         return parseNunoCards(html);
     },
+    // v1.7: browse katalog lengkap via cari 'a' — 20/halaman, paginasi
+    // nyata (p1/p2/p3 overlap 0, terverifikasi 2026-12-08). Beranda (home)
+    // hanya 1 halaman dan tidak ada paginasi — tanpa browse, tab
+    // NunoDrama mentok (user: tertulis 88, tanpa tombol load more).
+    async browse(page = 1) { return this.search('a', page); },
     // Cari — 20/halaman, paginasi nyata (?page=N).
     async search(q, page = 1) {
         const p = Math.max(1, Number(page) || 1);
@@ -1846,6 +1851,7 @@ export default {
     prefetchPages, DRAMA_SOURCES,
     anime, oploverz, anichin, komik, komikku, komikindo, KOMIK_SOURCES,
 };
+
 
 
 
