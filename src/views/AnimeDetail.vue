@@ -16,7 +16,13 @@
       <!-- Hero -->
       <div class="detail-hero">
         <div class="hero-poster-wrap">
-          <img :src="data.poster" :alt="data.title" class="hero-poster" />
+          <!-- v1.5: CoverImg — cover Anichin diambil via blob fetch dengan
+               Referer anichin.moe (hotlink protection), bukan <img> biasa. -->
+          <CoverImg
+            :src="data.poster"
+            :alt="data.title"
+            :fetch-referer="String(id || '').startsWith('anichin:') ? 'https://anichin.moe/' : ''"
+          />
         </div>
         <div class="hero-info">
           <h2 class="hero-title">{{ data.title }}</h2>
@@ -74,6 +80,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
 import { anime, oploverz, anichin } from '../api';
+import CoverImg from '../components/CoverImg.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
@@ -144,14 +151,10 @@ onMounted(loadData);
 
 .hero-poster-wrap {
   width: 130px;
-  flex-shrink: 0;
-}
-
-.hero-poster {
-  width: 130px;
   aspect-ratio: 2/3;
-  object-fit: cover;
+  flex-shrink: 0;
   border-radius: var(--radius-md);
+  overflow: hidden;
   background: var(--bg-card);
 }
 
@@ -263,4 +266,5 @@ onMounted(loadData);
   text-decoration: none;
 }
 </style>
+
 
