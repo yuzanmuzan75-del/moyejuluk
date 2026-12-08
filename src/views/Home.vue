@@ -18,7 +18,7 @@
             <h2 class="hero-title">{{ getTitle(item) }}</h2>
             <p class="hero-desc">{{ getDescription(item) }}</p>
             <router-link 
-              :to="`/drama/dramafren/${item.id}`" 
+              :to="`/drama/nunodrama/${item.id}?p=05`" 
               class="hero-btn"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
@@ -83,7 +83,7 @@
         <ContentCard
           v-for="item in dramaTrending.slice(0, 12)"
           :key="item.bookId || item.id"
-          :to="`/drama/dramafren/${item.id}?poster=${encodeURIComponent(getImage(item))}`"
+          :to="`/drama/nunodrama/${item.id}?p=05&poster=${encodeURIComponent(getImage(item))}`"
           :poster="getImage(item)"
           :title="getTitle(item)"
         />
@@ -107,7 +107,7 @@
         <ContentCard
           v-for="item in dramaLatest.slice(0, 12)"
           :key="item.bookId || item.id"
-          :to="`/drama/dramafren/${item.id}?poster=${encodeURIComponent(getImage(item))}`"
+          :to="`/drama/nunodrama/${item.id}?p=05&poster=${encodeURIComponent(getImage(item))}`"
           :poster="getImage(item)"
           :title="getTitle(item)"
         />
@@ -145,7 +145,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue';
-import { dramafren, komik } from '../api';
+import { nunodrama, komik } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 
 const featuredDramas = ref([]);
@@ -186,12 +186,13 @@ const startAutoSlide = () => {
 };
 
 onMounted(async () => {
-  // v2.4: Drama Trending + Baru Update dari DramaFren (katalog diurut
-  // terbaru dulu: halaman 1 = tren/unggulan, halaman 2 = update berikut).
+  // v2.5: Drama Trending + Baru Update dari NunoDrama (platform
+  // default ShortMax): home() = For You 20 judul, browse(1) = 20
+  // judul katalog berikut.
   try {
-    const [p1, p2] = await Promise.all([dramafren.catalog(1), dramafren.catalog(2)]);
-    dramaTrending.value = p1.items || [];
-    dramaLatest.value = p2.items || [];
+    const [p1, p2] = await Promise.all([nunodrama.home('05'), nunodrama.browse(1, '05')]);
+    dramaTrending.value = p1 || [];
+    dramaLatest.value = p2 || [];
     featuredDramas.value = dramaTrending.value.slice(0, 5);
     startAutoSlide();
   } catch (e) {
