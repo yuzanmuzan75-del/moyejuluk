@@ -106,6 +106,7 @@ const showPaywall = () => {
 
 const mangaId = props.id || route.params.id;
 const chapterId = ref(props.chapter || route.params.chapter);
+const komikSource = route.query.s || 'komikku';
 
 const images = ref([]);
 const chapterTitle = ref('');
@@ -116,8 +117,8 @@ const showUI = ref(true);
 const currentPage = ref(1);
 
 const currentChapterIndex = computed(() => {
-  return chapters.value.findIndex(ch => 
-    String(ch.chapter_id || ch.slug) === String(chapterId.value)
+  return chapters.value.findIndex(ch =>
+    String(ch.slug || ch.chapter_id) === String(chapterId.value)
   );
 });
 
@@ -142,9 +143,9 @@ const onImageLoad = (index) => {
 
 const goToChapter = (ch) => {
   if (!ch) return;
-  const id = ch.chapter_id || ch.slug;
+  const id = ch.slug || ch.chapter_id;
   chapterId.value = id;
-  router.replace(`/read/${mangaId}/${encodeURIComponent(id)}`);
+  router.replace({ path: `/read/${mangaId}/${encodeURIComponent(id)}`, query: { s: komikSource } });
   loadChapter();
 };
 
@@ -162,20 +163,21 @@ const loadChapter = async () => {
   }
 
   try {
-    // Get chapter images
-    const imgRes = await komik.getImages(chapterId.value);
-    // Images are in data.chapter.data array
-    const imgData = imgRes?.data?.chapter?.data || imgRes?.data || imgRes || [];
-    images.value = Array.isArray(imgData) ? imgData : [];
-    
-    // Get chapter info for title
-    const chapterInfo = imgRes?.data;
-    chapterTitle.value = `Chapter ${chapterInfo?.chapter_number || chapterInfo?.chapter_title || ''}`;
-    
-    // Get chapter list for navigation
+    // Get chapter images (Komikku / ZeroneWatch)
+    const imgs = await komik.getImages(komikSource, chapterId.value);
+    images.value = Array.isArray(imgs) ? imgs.map((u) => ({ url: u })) : [];
+
+    // Chapter title from the slug
+    chapterTitle.value = decodeURIComponent(chapterId.value).replace(/-/g, ' ');
+
+    // Get chapter list for navigation (may fail when opened directly from
+    // "Terbaru" — then prev/next is simply hidden)
     if (chapters.value.length === 0) {
-      const chRes = await komik.chapters(mangaId);
-      chapters.value = chRes.data || chRes || [];
+      try {
+        chapters.value = await komik.chapters(komikSource, mangaId);
+      } catch (e) {
+        chapters.value = [];
+      }
     }
 
     // Increment trial count on successful load
@@ -352,3 +354,4 @@ onMounted(loadChapter);
   cursor: pointer;
 }
 </style>
+
