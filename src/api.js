@@ -256,15 +256,129 @@ const DRAMABOS_BASE = 'https://dramabos.asia/api';
 async function fetchAPI(url) {
     return cached(url, () => httpJson(url));
 }
+// ---------- 0. DramaBox — WEB LANGSUNG (dramaboxdb.com), tanpa key ----------
+// HULU GRATIS dari DramaAPI / DramaBos / DigiReels / API Drama — semuanya
+// agregator BERBAYAR yang mengambil datanya dari platform ini. Pola dari
+// zhadevv/dramabox (MIT, client web Next.js — tanpa token, tanpa key).
+// Terverifikasi LIVE dari VM 2026-12-08 20:5x WIB:
+//  home /in.json: bigList 3 + 3 seksi x 6 (16 unik), judul+sinopsis Indonesia;
+//  search 'cinta': 20/halaman, total 500, 25 halaman, tanpa overlap;
+//  channel trending / must-sees / hidden-gems: 18 item, 2 halaman;
+//  genres: 39 genre Indonesia; detail: 51 episode, 18 gratis (unlock)
+//  dengan mp4 + m3u8 bertanda tangan (HTTP 206, MP4 valid, berlaku ~16 jam);
+//  bahasa 'in' tersedia. Episode terkunci TIDAK diberi mp4/m3u8 oleh server
+//  (hanya episode gratis yang diputar — jangan bypass).
+//  Gateway lama dramabos.asia (502/404) DIGANTI client ini — nama export
+//  tetap `dramabox` supaya DramaDetail/Watch yang sudah memakainya jalan.
+const DB_HOST = 'https://www.dramaboxdb.com';
+let dbBuildId = null;
+const dbDetailCache = new Map();
+function dbNorm(b) {
+    if (!b) return null;
+    const id = String(b.bookId || b.action || b.id || '');
+    if (!id) return null;
+    return {
+        id, bookId: id, title: b.bookName || b.name || '', cover: b.cover || b.coverWap || '',
+        synopsis: b.introduction || '', episodes: b.chapterCount || 0,
+        tags: (b.tags || b.labels || []).map((t) => typeof t === 'string' ? t : t.name).filter(Boolean),
+        _source: 'dramabox',
+    };
+}
+async function dbBuild() {
+    if (dbBuildId) return dbBuildId;
+    const html = await httpText(`${DB_HOST}/in/`, { headers: { 'User-Agent': UA_DESK, 'Accept-Language': 'id-ID,id;q=0.9' } });
+    const m = html.match(/_next\/static\/([^/"']+)\/_buildManifest\.js/);
+    if (!m) throw new Error('buildId DramaBox tidak ditemukan');
+    dbBuildId = m[1];
+    return dbBuildId;
+}
+async function dbNext(segments, query = '') {
+    const b = await dbBuild();
+    const dbH = { 'User-Agent': UA_DESK, 'Accept-Language': 'id-ID,id;q=0.9' };
+    const path = `/_next/data/${b}/in${segments.length ? '/' + segments.join('/') : ''}.json${query ? '?' + query : ''}`;
+    let pp = (await httpJson(DB_HOST + path, { headers: dbH }))?.pageProps || {};
+    // Detail movie me-redirect: /in/movie/<id> -> /in/movie/<id>/<slug>.
+    for (let i = 0; i < 2 && pp.__N_REDIRECT; i++) {
+        const redir = String(pp.__N_REDIRECT).replace(/^\/(in|en)\//, '/');
+        pp = (await httpJson(`${DB_HOST}/_next/data/${b}/in${redir}.json`, { headers: dbH }))?.pageProps || {};
+    }
+    return pp;
+}
 export const dramabox = {
-    foryou: (page = 1) => fetchAPI(`${DRAMABOS_BASE}/dramabox/api/foryou/${page}?lang=in`),
-    latest: (page = 1) => fetchAPI(`${DRAMABOS_BASE}/dramabox/api/new/${page}?lang=in`),
-    trending: (page = 1) => fetchAPI(`${DRAMABOS_BASE}/dramabox/api/rank/${page}?lang=in`),
-    classify: () => fetchAPI(`${DRAMABOS_BASE}/dramabox/api/classify?lang=in`),
-    detail: (bookId) => fetchAPI(`${DRAMABOS_BASE}/dramabox/api/drama/${bookId}?lang=in`),
-    chapters: (bookId) => fetchAPI(`${DRAMABOS_BASE}/dramabox/api/chapters/${bookId}?lang=in`),
-    watch: (bookId, index) => fetchAPI(`${DRAMABOS_BASE}/dramabox/api/watch/player?bookId=${bookId}&index=${index}&lang=in`),
-    search: (query) => fetchAPI(`${DRAMABOS_BASE}/dramabox/api/suggest/${encodeURIComponent(query)}?lang=in`),
+    async home() {
+        const pp = await dbNext([]);
+        const out = [], seen = new Set();
+        for (const b of [...(pp.bigList || []), ...(pp.smallData || []).flatMap((x) => x.items || [])]) {
+            const n = dbNorm(b); if (n && !seen.has(n.id)) { seen.add(n.id); out.push(n); }
+        }
+        return out;
+    },
+    async channel(slug, page = 1) {
+        const p = Math.max(1, Number(page) || 1);
+        const segs = ['channel', String(slug)]; if (p > 1) segs.push(String(p));
+        const pp = await dbNext(segs);
+        const items = ((pp.moreData || {}).items || []).map(dbNorm).filter(Boolean);
+        return { items, pages: pp.pages || 1, hasMore: p < (pp.pages || 1) };
+    },
+    async trending(page = 1) { return this.channel('trending', page); },
+    async mustSees(page = 1) { return this.channel('must-sees', page); },
+    async hiddenGems(page = 1) { return this.channel('hidden-gems', page); },
+    async genres() {
+        const pp = await dbNext(['genres']);
+        return (pp.types || []).map((t) => ({ id: t.id, name: t.name || t.replaceName || '' })).filter((t) => t.name && t.id !== undefined);
+    },
+    async genre(genreId, page = 1) {
+        const p = Math.max(1, Number(page) || 1);
+        const pp = await dbNext(['genres', String(genreId), String(p)]);
+        const items = (pp.bookList || []).map(dbNorm).filter(Boolean);
+        return { items, pages: pp.pages || 1, hasMore: p < (pp.pages || 1) };
+    },
+    async search(q, page = 1) {
+        const p = Math.max(1, Number(page) || 1);
+        const segs = ['search']; if (p > 1) segs.push(String(p));
+        const pp = await dbNext(segs, `searchValue=${encodeURIComponent(q)}`);
+        const items = (pp.bookList || []).map(dbNorm).filter(Boolean);
+        return { items, total: pp.totalNum || 0, totalPage: pp.totalPage || 1, hasMore: p < (pp.totalPage || 1) };
+    },
+    async detailRaw(bookId) {
+        const key = String(bookId);
+        if (dbDetailCache.has(key)) return dbDetailCache.get(key);
+        const pp = await dbNext(['movie', key]);
+        if (!pp.bookInfo) throw new Error('Drama DramaBox tidak ditemukan');
+        dbDetailCache.set(key, pp);
+        return pp;
+    },
+    async detail(bookId) {
+        const pp = await this.detailRaw(bookId);
+        const b = pp.bookInfo || {};
+        return {
+            ...dbNorm(b), bookName: b.bookName || '', name: b.bookName || '',
+            cover: b.cover || b.coverWap || '', introduction: b.introduction || '',
+            chapterCount: b.chapterCount || (pp.chapterList || []).length,
+            tags: (b.tags || b.labels || []),
+        };
+    },
+    async chapters(bookId) {
+        const pp = await this.detailRaw(bookId);
+        const list = (pp.chapterList || []).map((c, idx) => ({
+            id: String(c.id || idx), chapterId: String(c.id || idx),
+            chapterIndex: typeof c.index === 'number' ? c.index : idx,
+            index: typeof c.index === 'number' ? c.index : idx,
+            episode: (typeof c.index === 'number' ? c.index : idx) + 1,
+            title: `Episode ${(typeof c.index === 'number' ? c.index : idx) + 1}`,
+            cover: c.cover || '', duration: c.duration || 0,
+            locked: !c.unlock, unlock: !!c.unlock,
+            mp4: c.unlock ? (c.mp4 || '') : '', m3u8Url: c.unlock ? (c.m3u8Url || '') : '',
+        }));
+        return { data: { chapters: list, chapterList: list } };
+    },
+    async watch(bookId, epIndex) {
+        const { data } = await this.chapters(bookId);
+        const ch = (data.chapters || []).find((c) => c.chapterIndex === Number(epIndex)) || data.chapters[Number(epIndex)];
+        const url = ch?.mp4 || ch?.m3u8Url || '';
+        if (!url) throw new Error('Episode ini terkunci di server (berbayar) — hanya episode gratis yang bisa diputar.');
+        return { data: { playUrl: url, videoUrl: url, url } };
+    },
 };
 export const shortmax = {
     home: () => fetchAPI(`${DRAMABOS_BASE}/shortmax/api/v1/home?lang=id`),
@@ -345,6 +459,25 @@ export const goodshort = {
     },
     async trending() { return (await this.home()).trending; },
     async latest() { return (await this.home()).latest; },
+    // v1.5b: browse semua katalog — search/seo menolak keyword kosong,
+    // tapi keyword satu huruf umum ('a') mengembalikan katalog (total 500,
+    // 20/halaman, tanpa overlap antar halaman — terverifikasi 2026-12-08).
+    async browse(page = 1) {
+        const pgNo = Math.max(1, Number(page) || 1);
+        const d = await httpJson(`${GS_BASE}/book/search/seo`, { method: 'POST', headers: gsHeaders, body: JSON.stringify({ keyword: 'a', pageNo: pgNo, pageSize: 20, type: 'DEFAULT', seoSearch: false, recommendBook: 0 }) });
+        const pg = d?.data?.page || {};
+        const items = (pg.records || []).map(gsNorm).filter(Boolean);
+        return { items, total: pg.total || 0, hasMore: items.length > 0 && (pg.total ? (pgNo * 20) < pg.total : items.length >= 20) };
+    },
+    // v1.5b: semua kolom home (7 kolom x 6) digabung + dedup — ~42 judul.
+    async sections() {
+        const h = await this.home();
+        const seen = new Set(); const out = [];
+        for (const it of (h.sections || []).flatMap((x) => x.items)) {
+            if (!it?.id || seen.has(it.id)) continue; seen.add(it.id); out.push(it);
+        }
+        return out;
+    },
     async search(q, page = 1) {
         const d = await httpJson(`${GS_BASE}/book/search/seo`, { method: 'POST', headers: gsHeaders, body: JSON.stringify({ keyword: q, pageNo: page, pageSize: 20, type: 'DEFAULT', seoSearch: false, recommendBook: 0 }) });
         return (d?.data?.page?.records || []).map(gsNorm).filter(Boolean);
@@ -487,12 +620,13 @@ function smNorm(item) {
     };
 }
 export const shortmaxWeb = {
-    async home() {
-        const d = await smPost('/cmsShortPlay/queryPage', { pageSize: 20, pageNum: 1 });
+    // v1.5b: home/search PAGINASI (queryPage/searchPage dukung pageNum).
+    async home(page = 1) {
+        const d = await smPost('/cmsShortPlay/queryPage', { pageSize: 20, pageNum: Math.max(1, Number(page) || 1) });
         return (d?.list || []).map(smNorm).filter(Boolean);
     },
-    async search(q) {
-        const d = await smPost('/search/searchPage', { pageSize: 20, pageNum: 1, searchText: q });
+    async search(q, page = 1) {
+        const d = await smPost('/search/searchPage', { pageSize: 20, pageNum: Math.max(1, Number(page) || 1), searchText: q });
         return (d?.data || []).map(smNorm).filter(Boolean);
     },
     async detail(shortPlayId) {
@@ -541,17 +675,13 @@ export const reelshortWeb = {
         return `${RS_ORIGIN}/_next/data/${b}/id`;
     },
     async home() {
+        // v1.5b: SEMUA rak (10 rak, 100 judul unik — terverifikasi 2026-12-08).
+        // Sebelumnya hanya 3 rak yang difilter (~40 judul).
         const b = await this.buildId();
         const d = await httpJson(`${RS_ORIGIN}/_next/data/${b}/id.json`, { headers: rsHeaders });
         const shelves = d?.pageProps?.fallback?.['/api/ms/hall/webInfo']?.bookShelfList || [];
-        const want = ['Rilis Baru', 'Drama dengan Dub', 'Lebih Direkomendasikan'];
-        const ordered = [...shelves].sort((a, b2) => {
-            const ai = want.findIndex((w) => (a?.bookshelf_name || '').includes(w));
-            const bi = want.findIndex((w) => (b2?.bookshelf_name || '').includes(w));
-            return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-        });
         const out = [], seen = new Set();
-        for (const s of ordered) for (const bk of (s?.books || [])) {
+        for (const s of shelves) for (const bk of (s?.books || [])) {
             const n = rsNorm(bk); if (n && !seen.has(n.slug)) { seen.add(n.slug); out.push(n); }
         }
         return out;
@@ -642,9 +772,12 @@ export const freereels = {
         const d = await this.authed('/foryou/feed');
         return (d?.data?.items || []).map(freNorm).filter(Boolean);
     },
-    async trending() {
-        const d = await this.authed('/search/hot-list-v2', { method: 'POST', body: { next: null, timestamp: String(Date.now()) } });
-        return (d?.data?.items || []).map(freNorm).filter(Boolean);
+    // v1.5b: trending PAGINASI via kursor `next` (endpoint sudah memakainya).
+    // Kursor `next` dari respons sebelumnya; null = habis. (VM diblokir 403,
+    // jadi bentuk kursor tidak bisa dites dari VM — tes penentu dari HP.)
+    async trending(next = null) {
+        const d = await this.authed('/search/hot-list-v2', { method: 'POST', body: { next: next || null, timestamp: String(Date.now()) } });
+        return { items: (d?.data?.items || []).map(freNorm).filter(Boolean), next: d?.data?.next ?? d?.data?.next_page ?? null };
     },
     async search(q) {
         const d = await this.authed('/search/drama', { method: 'POST', body: { keyword: q, next: null, timestamp: String(Date.now()) } });
@@ -686,8 +819,9 @@ function apishortNorm(d) {
 }
 export const apishort = {
     headers() { return { Accept: 'application/json', 'X-API-Key': requireKey('apishort', 'APIShort') }; },
-    async popular() {
-        const d = await httpJson(`${APISHORT_BASE}/v1/shortmax/api/v1/popular?lang=id&page=1`, { headers: this.headers() });
+    // v1.5b: popular PAGINASI (?page=N).
+    async popular(page = 1) {
+        const d = await httpJson(`${APISHORT_BASE}/v1/shortmax/api/v1/popular?lang=id&page=${Math.max(1, Number(page) || 1)}`, { headers: this.headers() });
         const raw = Array.isArray(d) ? d : d?.data ?? d?.results ?? [];
         return raw.map(apishortNorm).filter((x) => x && x.id);
     },
@@ -723,8 +857,9 @@ function bosNorm(d) {
 }
 export const dramabosLive = {
     headers() { return { Accept: 'application/json', 'Authorization': `Bearer ${requireKey('dramabos', 'DramaBos')}` }; },
-    async home() {
-        const d = await httpJson(`${BOS_BASE}/shortmax/api/v1/home?lang=id&page=1`, { headers: this.headers() });
+    // v1.5b: home PAGINASI (?page=N).
+    async home(page = 1) {
+        const d = await httpJson(`${BOS_BASE}/shortmax/api/v1/home?lang=id&page=${Math.max(1, Number(page) || 1)}`, { headers: this.headers() });
         const raw = Array.isArray(d) ? d : d?.data ?? d?.results ?? [];
         return raw.map(bosNorm).filter((x) => x && x.id);
     },
@@ -766,8 +901,9 @@ function dapiNorm(d) {
 }
 export const dramaapi = {
     headers() { return { Accept: 'application/json', 'X-API-Key': requireKey('dramaapi', 'DramaAPI (trial 7 hari)') }; },
-    async home() {
-        const d = await httpJson(`${DAPI_BASE}/shortmax/api/v1/home?lang=id&page=1`, { headers: this.headers() });
+    // v1.5b: home PAGINASI (?page=N).
+    async home(page = 1) {
+        const d = await httpJson(`${DAPI_BASE}/shortmax/api/v1/home?lang=id&page=${Math.max(1, Number(page) || 1)}`, { headers: this.headers() });
         const raw = Array.isArray(d) ? d : d?.results ?? d?.data ?? [];
         return raw.map(dapiNorm).filter((x) => x && x.id);
     },
@@ -797,6 +933,7 @@ export const dramaapi = {
 // ---------- Source metadata for the UI ----------
 export const DRAMA_SOURCES = [
     { id: 'goodshort', label: 'GoodShort', live: true, note: 'Subtitle Indonesia • gratis, tanpa key' },
+    { id: 'dramabox', label: 'DramaBox', live: true, note: 'Dubbing Indonesia • gratis, tanpa key' },
     { id: 'flickreels', label: 'FlickReels', live: true, note: 'Subtitle Indonesia • gratis, tanpa key' },
     { id: 'shortmax', label: 'ShortMax', live: true, note: 'Dubbing Indonesia • gratis, tanpa key' },
     { id: 'reelshort', label: 'ReelShort', live: true, note: 'Subtitle Indonesia • gratis, tanpa key' },
@@ -804,7 +941,6 @@ export const DRAMA_SOURCES = [
     { id: 'apishort', label: 'APIShort', key: 'apishort', note: 'ShortMax dubbing Indo • key gratis 100/hari' },
     { id: 'dramabos', label: 'DramaBos', key: 'dramabos', note: '42 platform • key gratis 1.000/bulan' },
     { id: 'dramaapi', label: 'DramaAPI ⚠ trial', key: 'dramaapi', note: 'TRIAL 7 hari saja, BUKAN gratis permanen' },
-    { id: 'dramabox', label: 'DramaBox ✕', dead: true, note: 'MATI — gateway Dramabos.asia 502/404 (08 Des 2026)' },
     { id: 'melolo', label: 'Melolo ✕', dead: true, note: 'DITOLAK — katalog Inggris, cari "cinta" kosong' },
     { id: 'radreel', label: 'RadReel ✕', dead: true, note: 'MATI — gateway Dramabos.asia' },
     { id: 'meloshort', label: 'MeloShort ✕', dead: true, note: 'MATI — gateway Dramabos.asia' },
