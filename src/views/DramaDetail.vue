@@ -49,6 +49,8 @@
         <p class="synopsis">{{ synopsis }}</p>
       </section>
 
+      <p v-if="lockNote" class="lock-note">{{ lockNote }}</p>
+
       <!-- Episodes -->
       <section class="detail-section" v-if="episodes.length > 0">
         <h3>Pilih Episode ({{ episodes.length }})</h3>
@@ -83,7 +85,11 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
-import { dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort } from '../api';
+import {
+  dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort,
+  goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
+  apishort, dramabosLive, dramaapi,
+} from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
@@ -95,57 +101,47 @@ const data = ref(null);
 const episodes = ref([]);
 const loading = ref(true);
 const error = ref('');
+const lockNote = ref('');
 
 // Poster from query param (passed from list page)
 const queryPoster = computed(() => route.query.poster || '');
 
-// Computed properties to handle different API structures
 const poster = computed(() => {
   if (!data.value) return queryPoster.value;
-  return data.value.coverWap || data.value.coverImgUrl || data.value.drama_cover || 
-         data.value.cover || data.value.poster || data.value.image || queryPoster.value;
+  return data.value.cover || data.value.coverWap || data.value.coverImgUrl || data.value.drama_cover ||
+         data.value.poster || data.value.image || queryPoster.value;
 });
-
 const title = computed(() => {
   if (!data.value) return '';
-  return data.value.bookName || data.value.name || data.value.title || 
+  return data.value.bookName || data.value.name || data.value.title ||
          data.value.drama_title || data.value.dramaName || '';
 });
-
 const synopsis = computed(() => {
   if (!data.value) return '';
-  return data.value.introduction || data.value.desc || data.value.description || 
-         data.value.intro || '';
+  return data.value.introduction || data.value.desc || data.value.description ||
+         data.value.intro || data.value.summary || '';
 });
-
 const episodeCount = computed(() => {
   if (!data.value) return 0;
-  return data.value.chapterCount || data.value.episodeCount || data.value.episodes || 
+  return data.value.chapterCount || data.value.episodeCount || data.value.episodes ||
          data.value.totalEpisode || data.value.total_episodes || episodes.value.length || 0;
 });
-
 const tags = computed(() => {
   if (!data.value) return [];
-  if (data.value.tags && Array.isArray(data.value.tags)) {
-    return data.value.tags.map(t => typeof t === 'string' ? t : t.tagName || t.name);
-  }
+  const raw = data.value.tags || data.value.tag_list || [];
+  if (Array.isArray(raw)) return raw.map((t) => typeof t === 'string' ? t : t.tagName || t.displayName || t.name).filter(Boolean);
   return [];
 });
 
 const posterError = ref(false);
-const onPosterError = () => {
-  posterError.value = true;
-};
+const onPosterError = () => { posterError.value = true; };
 
 const getEpNumber = (ep, idx) => {
-  // chapterIndex is 0-based, so add 1 for display
   const index = ep.chapterIndex ?? ep.index ?? idx;
   return (typeof index === 'number' ? index : idx) + 1;
 };
-
 const getWatchUrl = (ep, idx) => {
   if (!ep) return `/watch/${source.value}/${id.value}/0`;
-  // Use 0-based chapterIndex for the URL
   const chapterIndex = ep.chapterIndex ?? ep.index ?? idx;
   return `/watch/${source.value}/${id.value}/${chapterIndex}`;
 };
@@ -153,84 +149,133 @@ const getWatchUrl = (ep, idx) => {
 const loadData = async () => {
   loading.value = true;
   error.value = '';
+  lockNote.value = '';
   data.value = null;
   episodes.value = [];
 
   try {
     let res, epRes;
-    
     switch (source.value) {
+      // ---------- v2 live sources ----------
+      case 'goodshort': {
+        res = await goodshort.detail(id.value);
+        data.value = res || {};
+        const recs = await goodshort.chaptersAll(id.value);
+        episodes.value = recs.map((r, idx) => ({
+          chapterId: r.id, chapterIndex: idx,
+          title: r.chapterName || `Episode ${idx + 1}`,
+          locked: !r.m3u8Path, price: r.price,
+        }));
+        const locked = episodes.value.filter((e) => e.locked).length;
+        if (locked > 0) lockNote.value = `Gratis ${episodes.value.length - locked} episode pertama; ${locked} episode berikutnya terkunci di server (berbayar).`;
+        break;
+      }
+      case 'flickreels': {
+        res = await flickreelsWeb.detail(id.value);
+        data.value = res || {};
+        episodes.value = (res.episodes || []).map((e, idx) => ({ ...e, chapterIndex: idx }));
+        if (res.startPayNum > 1) lockNote.value = `Gratis episode 1–${res.startPayNum - 1}; episode ${res.startPayNum}+ terkunci di server.`;
+        break;
+      }
+      case 'shortmax': {
+        res = await shortmaxWeb.detail(id.value);
+        data.value = { title: res.shortPlayName, cover: res.coverId, summary: res.summary, tags: (res.labelList || []).map((t) => t.displayName) };
+        episodes.value = (res.episodeList || []).map((e) => ({
+          chapterId: e.episodeNum, chapterIndex: e.episodeNum - 1,
+          title: `Episode ${e.episodeNum}`, locked: !e.encryptedVideoUrl,
+        }));
+        if (res.lockBegin) lockNote.value = `Gratis episode 1–${res.lockBegin} (dubbing Indonesia); episode ${res.lockBegin + 1}+ terkunci di server.`;
+        break;
+      }
+      case 'reelshort': {
+        const found = await reelshortWeb.search(id.value);
+        const hit = found.find((x) => x.slug === id.value) || found[0];
+        if (!hit) throw new Error('Drama ReelShort tidak ditemukan');
+        data.value = { title: hit.title, cover: hit.cover, summary: hit.synopsis };
+        const { episodes: eps } = await reelshortWeb.episodes(hit.slug, hit.bookId);
+        episodes.value = eps.map((e, idx) => ({ chapterId: e.chapterId, chapterIndex: idx, episode: e.episode, title: `Episode ${e.episode}` }));
+        break;
+      }
+      case 'freereels': {
+        res = await freereels.detail(id.value);
+        data.value = { title: res.title, cover: res.cover, summary: res.synopsis };
+        episodes.value = (res.episodes || []).map((e, idx) => ({ ...e, chapterIndex: idx, title: e.title || `Episode ${e.episode}` }));
+        if (res.subtitleUrl) lockNote.value = 'Subtitle Indonesia (id-ID) tersedia untuk episode ini.';
+        break;
+      }
+      case 'apishort': {
+        res = await apishort.detail(id.value);
+        data.value = res || {};
+        const eps = await apishort.episodes(id.value);
+        episodes.value = eps.map((e, idx) => ({ ...e, chapterIndex: idx, title: `Episode ${e.episode}` }));
+        break;
+      }
+      case 'dramabos': {
+        res = await dramabosLive.detail(id.value);
+        data.value = res || {};
+        const eps = await dramabosLive.episodes(id.value);
+        episodes.value = eps.map((e, idx) => ({ ...e, chapterIndex: idx, title: `Episode ${e.episode}` }));
+        break;
+      }
+      case 'dramaapi': {
+        res = await dramaapi.detail(id.value);
+        data.value = res || {};
+        const eps = await dramaapi.episodes(id.value);
+        episodes.value = eps.map((e, idx) => ({ ...e, chapterIndex: idx, title: `Episode ${e.episode}` }));
+        break;
+      }
+
+      // ---------- legacy Dramabos gateway (dead, kept) ----------
       case 'dramabox':
         res = await dramabox.detail(id.value);
         data.value = res?.data || res;
-        // Get chapters
         try {
           epRes = await dramabox.chapters(id.value);
           episodes.value = epRes?.data?.chapters || epRes?.data || epRes || [];
-        } catch (e) {
-          console.log('No chapters found');
-        }
+        } catch (e) { console.log('No chapters found'); }
         break;
-        
-      case 'shortmax':
+      case 'shortmax-old':
         res = await shortmax.episodes(id.value);
         data.value = res?.data || res;
         episodes.value = res?.data?.episodes || res?.episodes || [];
         break;
-        
       case 'melolo':
         res = await melolo.detail(id.value);
         data.value = res?.data || res;
-        // Melolo has 'videos' array with vid and episode fields
         const videos = res?.data?.videos || res?.videos || [];
-        episodes.value = videos.map(v => ({
-          id: v.vid,
-          chapterIndex: v.episode - 1, // Convert to 0-based
-          episode: v.episode
-        }));
+        episodes.value = videos.map((v) => ({ id: v.vid, chapterIndex: v.episode - 1, episode: v.episode }));
         break;
-        
       case 'radreel':
         res = await radreel.detail(id.value);
         data.value = res?.data || res;
-        // Get episodes
         try {
           epRes = await radreel.episodes(id.value);
           episodes.value = epRes?.data?.episodes || epRes?.data || epRes || [];
         } catch (e) {}
         break;
-        
       case 'meloshort':
         res = await meloshort.detail(id.value);
         data.value = res?.data || res;
         episodes.value = res?.data?.chapters || [];
         break;
-        
       case 'netshort':
         res = await netshort.detail(id.value);
         data.value = res?.data || res;
         break;
-        
-      case 'flickreels':
+      case 'flickreels-old':
         res = await flickreels.detail(id.value);
         data.value = res?.data?.detail || res?.data || res;
         episodes.value = res?.data?.episodes || [];
         break;
-        
       default:
         error.value = 'Sumber tidak dikenali';
     }
-    
-    // If no episodes but we have episodeCount, generate episode numbers
+
     if (episodes.value.length === 0 && episodeCount.value > 0) {
-      episodes.value = Array.from({ length: episodeCount.value }, (_, i) => ({
-        index: i + 1,
-        chapterIndex: i + 1
-      }));
+      episodes.value = Array.from({ length: episodeCount.value }, (_, i) => ({ index: i, chapterIndex: i }));
     }
-    
   } catch (e) {
-    error.value = 'Gagal memuat detail. Silakan coba lagi.';
+    error.value = 'Gagal memuat detail: ' + (e.message || 'coba lagi.');
     console.error(e);
   } finally {
     loading.value = false;
@@ -336,6 +381,17 @@ onMounted(loadData);
   margin-bottom: var(--space-sm);
 }
 
+.lock-note {
+  margin: 0 var(--space-md);
+  padding: var(--space-sm) var(--space-md);
+  background: rgba(255, 193, 7, 0.12);
+  border: 1px solid rgba(255, 193, 7, 0.4);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
 .synopsis {
   font-size: var(--font-size-sm);
   color: var(--text-secondary);
@@ -388,3 +444,4 @@ onMounted(loadData);
   text-decoration: none;
 }
 </style>
+
