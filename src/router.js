@@ -81,6 +81,12 @@ const routes = [
         meta: {},
     },
     {
+        path: '/downloads',
+        name: 'Downloads',
+        component: () => import('./views/Downloads.vue'),
+        meta: {},
+    },
+    {
         path: '/watch/anime/:episodeId',
         name: 'AnimeWatch',
         component: () => import('./views/AnimeWatch.vue'),
@@ -110,3 +116,4 @@ router.beforeEach((to, from, next) => {
     next();
 });
 export default router;
+
