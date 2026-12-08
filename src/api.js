@@ -80,33 +80,33 @@ export async function fetchCoverBlob(url, referer) {
     return blobUrl;
 }
 
-// Simple cache (5 min) for list/home calls
-const cache = new Map();
-const CACHE_TTL = 5 * 60 * 1000;
-function cached(key, fn) {
-    const hit = cache.get(key);
-    if (hit && Date.now() - hit.t > CACHE_TTL) cache.delete(key);
-    else if (hit) return Promise.resolve(hit.data);
-    return fn().then((data) => { cache.set(key, { data, t: Date.now() }); return data; });
-}
-
-// ---------------- Settings: user's own free API keys (localStorage) ----------------
-export const settings = {
-    getApiKey(which) {
-        try { return (localStorage.getItem('mj_key_' + which) || '').trim(); } catch { return ''; }
-    },
-    setApiKey(which, v) {
-        try { localStorage.setItem('mj_key_' + which, (v || '').trim()); } catch { /* ignore */ }
-    },
-    hasApiKey(which) { return !!this.getApiKey(which); },
-};
-function requireKey(which, label) {
-    const k = settings.getApiKey(which);
-    if (!k) throw new Error(`${label}: key gratis belum diisi. Buka Pengaturan di halaman Drama dan masukkan key gratis kamu sendiri.`);
-    return k;
-}
-
 // ---------------- Small helpers ----------------
+// v1.6: prefetch — muat beberapa halaman PARALEL sekaligus supaya grid
+// langsung penuh (~100 judul) tanpa ketuk "Muat Lebih Banyak" berulang.
+// fn(page) mengembalikan array, { items }, atau { data: { animeList } }.
+// Dedup by key; halaman gagal dilewati (tidak pernah throw); kembalikan
+// { items, lastPage } — lastPage = halaman terakhir yang memberi item baru,
+// supaya "Muat Lebih Banyak" melanjutkan dari sana.
+export async function prefetchPages(fn, pages, keyFn) {
+    const keyOf = keyFn || ((x) => x?.id || x?.bookId || x?.playletId || x?.slug || x?.animeId || '');
+    const settled = await Promise.allSettled(pages.map((p) => fn(p)));
+    const out = []; const seen = new Set(); let lastPage = 0;
+    for (let i = 0; i < settled.length; i++) {
+        const r = settled[i];
+        if (r.status !== 'fulfilled') continue;
+        const v = r.value;
+        const list = Array.isArray(v) ? v : (v?.items || v?.data?.animeList || []);
+        let added = 0;
+        for (const it of (Array.isArray(list) ? list : [])) {
+            const k = keyOf(it);
+            if (!k || seen.has(k)) continue;
+            seen.add(k); out.push(it); added++;
+        }
+        if (added > 0) lastPage = pages[i];
+    }
+    return { items: out, lastPage };
+}
+
 export function slugify(text) {
     if (!text) return '';
     return String(text).toLowerCase()
@@ -252,10 +252,6 @@ function nuxtDataFromHtml(html) {
 // LEGACY Dramabos.asia gateway clients — DEAD (502/404, 2026-12-08).
 // Kept in code, NOT shown as working in the UI. Do not delete yet.
 // ============================================================
-const DRAMABOS_BASE = 'https://dramabos.asia/api';
-async function fetchAPI(url) {
-    return cached(url, () => httpJson(url));
-}
 // ---------- 0. DramaBox — WEB LANGSUNG (dramaboxdb.com), tanpa key ----------
 // HULU GRATIS dari DramaAPI / DramaBos / DigiReels / API Drama — semuanya
 // agregator BERBAYAR yang mengambil datanya dari platform ini. Pola dari
@@ -286,7 +282,7 @@ function dbNorm(b) {
 }
 async function dbBuild() {
     if (dbBuildId) return dbBuildId;
-    const html = await httpText(`${DB_HOST}/in/`, { headers: { 'User-Agent': UA_DESK, 'Accept-Language': 'id-ID,id;q=0.9' } });
+    const html = await httpText(`${DB_HOST}/in/`, { headers: { 'User-Agent': UA_ANDROID, 'Accept-Language': 'id-ID,id;q=0.9' } });
     const m = html.match(/_next\/static\/([^/"']+)\/_buildManifest\.js/);
     if (!m) throw new Error('buildId DramaBox tidak ditemukan');
     dbBuildId = m[1];
@@ -294,7 +290,7 @@ async function dbBuild() {
 }
 async function dbNext(segments, query = '') {
     const b = await dbBuild();
-    const dbH = { 'User-Agent': UA_DESK, 'Accept-Language': 'id-ID,id;q=0.9' };
+    const dbH = { 'User-Agent': UA_ANDROID, 'Accept-Language': 'id-ID,id;q=0.9' };
     const path = `/_next/data/${b}/in${segments.length ? '/' + segments.join('/') : ''}.json${query ? '?' + query : ''}`;
     let pp = (await httpJson(DB_HOST + path, { headers: dbH }))?.pageProps || {};
     // Detail movie me-redirect: /in/movie/<id> -> /in/movie/<id>/<slug>.
@@ -333,6 +329,10 @@ export const dramabox = {
         const items = (pp.bookList || []).map(dbNorm).filter(Boolean);
         return { items, pages: pp.pages || 1, hasMore: p < (pp.pages || 1) };
     },
+    // v1.6: browse katalog lengkap via search 'a' — 20/halaman, total 500,
+    // paginasi nyata (overlap 0, terverifikasi 2026-12-08). Beranda (home)
+    // hanya 19 judul dan tidak ada paginasi.
+    async browse(page = 1) { return this.search('a', page); },
     async search(q, page = 1) {
         const p = Math.max(1, Number(page) || 1);
         const segs = ['search']; if (p > 1) segs.push(String(p));
@@ -380,56 +380,6 @@ export const dramabox = {
         return { data: { playUrl: url, videoUrl: url, url } };
     },
 };
-export const shortmax = {
-    home: () => fetchAPI(`${DRAMABOS_BASE}/shortmax/api/v1/home?lang=id`),
-    search: (query, page = 1) => fetchAPI(`${DRAMABOS_BASE}/shortmax/api/v1/search?q=${encodeURIComponent(query)}&lang=id&page=${page}`),
-    episodes: (id) => fetchAPI(`${DRAMABOS_BASE}/shortmax/api/v1/episodes/${id}?lang=id`),
-    play: (id, ep = 1) => fetchAPI(`${DRAMABOS_BASE}/shortmax/api/v1/play/${id}?lang=id&ep=${ep}`),
-};
-export const melolo = {
-    home: (offset = 0, count = 20) => fetchAPI(`${DRAMABOS_BASE}/melolo/api/v1/home?offset=${offset}&count=${count}&lang=id`),
-    search: (query, offset = 0, count = 10) => fetchAPI(`${DRAMABOS_BASE}/melolo/api/v1/search?q=${encodeURIComponent(query)}&offset=${offset}&count=${count}`),
-    detail: (id) => fetchAPI(`${DRAMABOS_BASE}/melolo/api/v1/detail/${id}`),
-    video: (videoId) => fetchAPI(`${DRAMABOS_BASE}/melolo/api/v1/video/${videoId}`),
-};
-export const flickreels = {
-    home: (page = 1) => fetchAPI(`${DRAMABOS_BASE}/flick/home?page=${page}&page_size=20&lang=6`),
-    latest: (page = 1) => fetchAPI(`${DRAMABOS_BASE}/flick/latest?page=${page}&page_size=20&lang=6`),
-    trending: () => fetchAPI(`${DRAMABOS_BASE}/flick/trending`),
-    search: (query) => fetchAPI(`${DRAMABOS_BASE}/flick/search?keyword=${encodeURIComponent(query)}&lang=6`),
-    detail: (id) => fetchAPI(`${DRAMABOS_BASE}/flick/drama/${id}?lang=6`),
-};
-export const netshort = {
-    explore: (offset = 0, limit = 20) => fetchAPI(`${DRAMABOS_BASE}/netshort/api/drama/explore?offset=${offset}&limit=${limit}`),
-    discover: () => fetchAPI(`${DRAMABOS_BASE}/netshort/api/drama/discover`),
-    search: (query, page = 1) => fetchAPI(`${DRAMABOS_BASE}/netshort/api/drama/find?q=${encodeURIComponent(query)}&page=${page}&size=20`),
-    categories: () => fetchAPI(`${DRAMABOS_BASE}/netshort/api/drama/categories`),
-    detail: (id) => fetchAPI(`${DRAMABOS_BASE}/netshort/api/drama/info/${id}`),
-    watch: (id, ep) => fetchAPI(`${DRAMABOS_BASE}/netshort/api/drama/view/${id}/ep/${ep}`),
-};
-export const radreel = {
-    home: (page = 1, tab = 17) => fetchAPI(`${DRAMABOS_BASE}/radreel/api/v1/home?lang=id&tab=${tab}&page=${page}&limit=20`),
-    search: (query, page = 1) => fetchAPI(`${DRAMABOS_BASE}/radreel/api/v1/search?q=${encodeURIComponent(query)}&lang=id&page=${page}`),
-    rank: (type = 1, page = 1) => fetchAPI(`${DRAMABOS_BASE}/radreel/api/v1/rank?type=${type}&page=${page}&lang=id`),
-    detail: (id) => fetchAPI(`${DRAMABOS_BASE}/radreel/api/v1/drama/${id}?lang=id`),
-    episodes: (id) => fetchAPI(`${DRAMABOS_BASE}/radreel/api/v1/episodes/${id}?lang=id`),
-    play: (id, seq = 0) => fetchAPI(`${DRAMABOS_BASE}/radreel/api/v1/play/${id}?seq=${seq}`),
-    recommend: () => fetchAPI(`${DRAMABOS_BASE}/radreel/api/v1/recommend`),
-};
-export const meloshort = {
-    home: (page = 1) => fetchAPI(`${DRAMABOS_BASE}/meloshort/api/home?page=${page}&page_size=20`),
-    ranking: (page = 1) => fetchAPI(`${DRAMABOS_BASE}/meloshort/api/ranking?page=${page}&page_size=20`),
-    recommend: (page = 1) => fetchAPI(`${DRAMABOS_BASE}/meloshort/api/recommend?page=${page}&page_size=20`),
-    search: (query) => fetchAPI(`${DRAMABOS_BASE}/meloshort/api/search?q=${encodeURIComponent(query)}`),
-    detail: (id) => fetchAPI(`${DRAMABOS_BASE}/meloshort/api/drama/${id}`),
-    play: (id, ep) => fetchAPI(`${DRAMABOS_BASE}/meloshort/api/play/${id}/${ep}`),
-};
-
-// ============================================================
-// v2 LIVE sources (no key needed unless noted)
-// ============================================================
-
-// ---------- 1. GoodShort — plain JSON, Indonesian edition ----------
 // Verified 2026-12-08: search "cinta" = 500 hasil, detail + chapter + signed HLS m3u8.
 const GS_BASE = 'https://www.goodshort.com/hwycreels';
 const gsHeaders = { 'Content-Type': 'application/json', 'Accept-Language': 'id', 'User-Agent': UA_ANDROID };
@@ -621,9 +571,12 @@ function smNorm(item) {
 }
 export const shortmaxWeb = {
     // v1.5b: home/search PAGINASI (queryPage/searchPage dukung pageNum).
+    // v1.6: queryPage TIDAK paginasi (hal. 1/2/3 mengembalikan 20 judul
+    // YANG SAMA — overlap 20/20, terverifikasi 2026-12-08). Itulah kenapa
+    // ShortMax di v1.5 mentok di 20 judul. Browse katalog pakai search
+    // keyword umum ('a') yang paginasi nyata (overlap 0 antar halaman).
     async home(page = 1) {
-        const d = await smPost('/cmsShortPlay/queryPage', { pageSize: 20, pageNum: Math.max(1, Number(page) || 1) });
-        return (d?.list || []).map(smNorm).filter(Boolean);
+        return this.search('a', page);
     },
     async search(q, page = 1) {
         const d = await smPost('/search/searchPage', { pageSize: 20, pageNum: Math.max(1, Number(page) || 1), searchText: q });
@@ -639,6 +592,86 @@ export const shortmaxWeb = {
             const v = JSON.parse(ep.encryptedVideoUrl);
             return v.video_720 || v.video_1080 || v.video_480 || '';
         } catch { return ''; }
+    },
+};
+
+// ============================================================
+// DRAMA — NunoDrama (nunodrama.my.id), platform ShortMax, sub/dub Indo
+// Situs mirror ShortMax berbahasa Indonesia ("Nonton ShortMax Sub Indo
+// Gratis"), HULU GRATIS langsung — tanpa key, tanpa login.
+// Terverifikasi LIVE 2026-12-08 (curl, Android UA):
+//  home /?p=05: 20 kartu For You (judul + cover + jumlah EP);
+//  search /search/05?q=cinta: 20/halaman, PAGINASI NYATA (p1/p2 overlap 0);
+//  detail /detail/05/{id}: h1 judul, sinopsis, 47 link episode (13299);
+//  API JSON situs (/api/home|search|section) 403 dari VM (anti-bot,
+//  Turnstile) — TIDAK dipakai; pemutaran video juga lewat API itu
+//  (/api/proxy/video + /api/key) sehingga TIDAK BISA dipakai dari app.
+//  Solusi (metode lacak-hulu): BookID NunoDrama = shortPlayId ShortMax
+//  asli — pemutaran pakai client shortmaxWeb yang SUDAH terbukti jalan
+//  (detail 13299: 47 eps, lockBegin 10, ep1 m3u8 720p, terverifikasi
+//  2026-12-08). Jadi NunoDrama = katalog (HTML) + putar via ShortMax.
+//  Hanya episode gratis yang diputar (lockBegin dihormati di Watch).
+// ============================================================
+const NUNO_BASE = 'https://nunodrama.my.id';
+const nunoHeaders = { 'User-Agent': UA_ANDROID, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'id-ID,id;q=0.9' };
+function parseNunoCards(html) {
+    const out = []; const seen = new Set();
+    const re = /<a[^>]+href="\/detail\/05\/(\d+)[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = re.exec(html || '')) !== null) {
+        const id = m[1]; const inner = m[2];
+        if (seen.has(id)) continue; seen.add(id);
+        const img = (inner.match(/<img[^>]+src="([^"]+)"/i) || [])[1] || '';
+        const title = decodeEnt(stripTags((inner.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1] || (inner.match(/alt="([^"]+)"/i) || [])[1] || ''));
+        const epM = inner.match(/(\d+)\s*EP\b/i);
+        if (title) out.push({
+            id, bookId: id, title,
+            cover: img.replace(/&amp;/g, '&'),
+            synopsis: '', episodes: epM ? Number(epM[1]) : 0,
+            _source: 'nunodrama',
+        });
+    }
+    return out;
+}
+function parseNunoDetail(html, bookId) {
+    const h = html || '';
+    const title = decodeEnt(stripTags((h.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1] || ''));
+    const cover = (h.match(/<meta property="og:image" content="([^"]+)"/i) || [])[1] || '';
+    let syn = '';
+    const si = h.indexOf('Sinopsis');
+    if (si >= 0) {
+        syn = decodeEnt(stripTags(h.slice(si, si + 1500)).replace(/^Sinopsis\s*/i, '').trim());
+        const cutAt = syn.search(/\s+(Daftar Episode|Episode\s*\d|Pilih Episode)\s*$/i);
+        syn = (cutAt > 60 ? syn.slice(0, cutAt) : syn.slice(0, 500)).trim();
+    }
+    const eps = []; const seen = new Set();
+    const epRe = /href="\/watch\/05\/\d+\?ep=(\d+)/gi;
+    let m;
+    while ((m = epRe.exec(h)) !== null) {
+        const n = Number(m[1]);
+        if (!seen.has(n)) { seen.add(n); eps.push({ episode: n, chapterIndex: n - 1, chapterId: String(n), title: `Episode ${n}` }); }
+    }
+    eps.sort((a, b) => a.episode - b.episode);
+    return { id: String(bookId), bookId: String(bookId), title, cover, synopsis: syn, episodes: eps, chapterCount: eps.length };
+}
+export const nunodrama = {
+    // For You — 20 judul (halaman HTML hanya 1 halaman; paginasi daftar
+    // lewat API situs yang diblokir 403 — batas jujur, lihat search).
+    async home() {
+        const html = await httpText(`${NUNO_BASE}/?p=05`, { headers: nunoHeaders });
+        return parseNunoCards(html);
+    },
+    // Cari — 20/halaman, paginasi nyata (?page=N).
+    async search(q, page = 1) {
+        const p = Math.max(1, Number(page) || 1);
+        const html = await httpText(`${NUNO_BASE}/search/05?q=${encodeURIComponent(q)}${p > 1 ? `&page=${p}` : ''}`, { headers: nunoHeaders });
+        return parseNunoCards(html);
+    },
+    async detail(bookId) {
+        const html = await httpText(`${NUNO_BASE}/detail/05/${encodeURIComponent(bookId)}`, { headers: nunoHeaders });
+        const d = parseNunoDetail(html, bookId);
+        if (!d.title && !d.episodes.length) throw new Error('Detail NunoDrama tidak ditemukan');
+        return d;
     },
 };
 
@@ -804,147 +837,14 @@ export const freereels = {
     },
 };
 
-// ---------- 6. APIShort (key gratis user, 100 req/hari, permanen) ----------
-// Base https://apishort.com, header X-API-Key. Tanpa key: 401. Paths dari
-// dwimahdini/cintaku (terverifikasi 24 Nov 2026).
-const APISHORT_BASE = 'https://apishort.com';
-function apishortNorm(d) {
-    if (!d) return null;
-    return {
-        id: String(d.id ?? d.code ?? d.bookId ?? ''), code: d.code,
-        title: d.name ?? d.title ?? 'Tanpa judul', cover: d.cover ?? d.coverUrl ?? d.image ?? '',
-        synopsis: d.summary ?? d.description ?? d.overview ?? '',
-        episodes: d.episodes ?? d.episodeCount ?? d.totalEpisodes ?? 0, _source: 'apishort',
-    };
-}
-export const apishort = {
-    headers() { return { Accept: 'application/json', 'X-API-Key': requireKey('apishort', 'APIShort') }; },
-    // v1.5b: popular PAGINASI (?page=N).
-    async popular(page = 1) {
-        const d = await httpJson(`${APISHORT_BASE}/v1/shortmax/api/v1/popular?lang=id&page=${Math.max(1, Number(page) || 1)}`, { headers: this.headers() });
-        const raw = Array.isArray(d) ? d : d?.data ?? d?.results ?? [];
-        return raw.map(apishortNorm).filter((x) => x && x.id);
-    },
-    async search(q) {
-        const d = await httpJson(`${APISHORT_BASE}/v1/shortmax/api/v1/search?q=${encodeURIComponent(q)}&lang=id`, { headers: this.headers() });
-        const raw = Array.isArray(d) ? d : d?.data ?? d?.results ?? [];
-        return raw.map(apishortNorm).filter((x) => x && x.id);
-    },
-    async detail(id) {
-        const d = await httpJson(`${APISHORT_BASE}/v1/shortmax/api/v1/detail/${encodeURIComponent(id)}?lang=id`, { headers: this.headers() });
-        return apishortNorm(d?.data ?? d) || {};
-    },
-    async episodes(id) {
-        const d = await httpJson(`${APISHORT_BASE}/v1/shortmax/api/v1/alleps/${encodeURIComponent(id)}?lang=id`, { headers: this.headers() });
-        const raw = d?.data?.episodes ?? d?.data?.chapters ?? d?.episodes ?? [];
-        return raw.map((e) => {
-            const v = e.video || {};
-            return { episode: e.episode ?? e.episodeNo ?? 0, id: e.id ?? '', duration: e.duration || 0, cover: e.cover || '', videoUrl: v.video_720 || v.video_1080 || v.video_480 || '' };
-        }).filter((e) => e.episode);
-    },
-};
-
-// ---------- 7. DramaBos.live (key gratis user, 1.000 req/bulan, permanen) ----------
-// Base https://dramabos.live, header Authorization: Bearer <key>. Tanpa key: 404 HTML.
-const BOS_BASE = 'https://dramabos.live';
-function bosNorm(d) {
-    if (!d) return null;
-    return {
-        id: String(d.id ?? d.code ?? d.bookId ?? ''), title: d.name ?? d.title ?? 'Tanpa judul',
-        cover: d.cover ?? d.coverUrl ?? d.image ?? '', synopsis: d.summary ?? d.description ?? d.overview ?? '',
-        episodes: d.episodes ?? d.episodeCount ?? d.totalEpisodes ?? 0, _source: 'dramabos',
-    };
-}
-export const dramabosLive = {
-    headers() { return { Accept: 'application/json', 'Authorization': `Bearer ${requireKey('dramabos', 'DramaBos')}` }; },
-    // v1.5b: home PAGINASI (?page=N).
-    async home(page = 1) {
-        const d = await httpJson(`${BOS_BASE}/shortmax/api/v1/home?lang=id&page=${Math.max(1, Number(page) || 1)}`, { headers: this.headers() });
-        const raw = Array.isArray(d) ? d : d?.data ?? d?.results ?? [];
-        return raw.map(bosNorm).filter((x) => x && x.id);
-    },
-    async search(q) {
-        const d = await httpJson(`${BOS_BASE}/shortmax/api/v1/search?q=${encodeURIComponent(q)}&lang=id`, { headers: this.headers() });
-        const raw = Array.isArray(d) ? d : d?.data ?? d?.results ?? [];
-        return raw.map(bosNorm).filter((x) => x && x.id);
-    },
-    async detail(id) {
-        const d = await httpJson(`${BOS_BASE}/shortmax/api/v1/detail/${encodeURIComponent(id)}?lang=id`, { headers: this.headers() });
-        return bosNorm(d?.data ?? d) || {};
-    },
-    async episodes(id) {
-        const d = await httpJson(`${BOS_BASE}/shortmax/api/v1/episodes/${encodeURIComponent(id)}?lang=id`, { headers: this.headers() });
-        const raw = d?.data?.episodes ?? d?.data?.chapters ?? d?.episodes ?? d?.data ?? [];
-        return (Array.isArray(raw) ? raw : []).map((e) => {
-            const q720 = Array.isArray(e.quality) ? e.quality.find((q2) => /720/.test(q2.definition || ''))?.url : undefined;
-            return { episode: e.episode ?? e.episodeNo ?? 0, id: e.id ?? '', videoUrl: e.hlsUrl || q720 || e.url || e.videoUrl || '' };
-        }).filter((e) => e.episode);
-    },
-    async play(id) {
-        const d = await httpJson(`${BOS_BASE}/shortmax/api/v1/play/${encodeURIComponent(id)}?lang=id`, { headers: this.headers() });
-        const dd = d?.data ?? d;
-        return dd?.hlsUrl || dd?.url || dd?.videoUrl || '';
-    },
-};
-
-// ---------- 8. DramaAPI (key user, TRIAL 7 hari saja — BUKAN gratis permanen) ----------
-// Base https://dramaapi.live, header X-API-Key. /api/status tanpa key:
-// 20 provider, 154.102 series (terverifikasi 2026-12-08).
-const DAPI_BASE = 'https://dramaapi.live';
-function dapiNorm(d) {
-    if (!d) return null;
-    return {
-        id: String(d.id ?? d.code ?? ''), title: d.name ?? d.title ?? 'Tanpa judul',
-        cover: d.cover ?? d.coverUrl ?? d.image ?? '', synopsis: d.summary ?? d.description ?? d.overview ?? '',
-        episodes: d.episodes ?? d.episodeCount ?? d.totalEpisodes ?? 0, _source: 'dramaapi',
-    };
-}
-export const dramaapi = {
-    headers() { return { Accept: 'application/json', 'X-API-Key': requireKey('dramaapi', 'DramaAPI (trial 7 hari)') }; },
-    // v1.5b: home PAGINASI (?page=N).
-    async home(page = 1) {
-        const d = await httpJson(`${DAPI_BASE}/shortmax/api/v1/home?lang=id&page=${Math.max(1, Number(page) || 1)}`, { headers: this.headers() });
-        const raw = Array.isArray(d) ? d : d?.results ?? d?.data ?? [];
-        return raw.map(dapiNorm).filter((x) => x && x.id);
-    },
-    async search(q) {
-        const d = await httpJson(`${DAPI_BASE}/shortmax/api/v1/search?keyword=${encodeURIComponent(q)}&lang=id`, { headers: this.headers() });
-        const raw = Array.isArray(d) ? d : d?.results ?? d?.data ?? [];
-        return raw.map(dapiNorm).filter((x) => x && x.id);
-    },
-    async detail(id) {
-        const d = await httpJson(`${DAPI_BASE}/shortmax/api/v1/detail/${encodeURIComponent(id)}`, { headers: this.headers() });
-        return dapiNorm(d?.data ?? d?.results?.[0] ?? d) || {};
-    },
-    async episodes(id) {
-        const d = await httpJson(`${DAPI_BASE}/shortmax/api/v1/episodes/${encodeURIComponent(id)}`, { headers: this.headers() });
-        const raw = d?.episodes ?? d?.data?.episodes ?? d?.results ?? d?.data ?? [];
-        return (Array.isArray(raw) ? raw : []).map((e) => ({ episode: e.episode ?? e.episodeNo ?? 0, id: e.id ?? '', title: e.title || '' })).filter((e) => e.episode);
-    },
-    async play(id, ep) {
-        const d = await httpJson(`${DAPI_BASE}/shortmax/api/v1/play/${encodeURIComponent(id)}/${ep}`, { headers: this.headers() });
-        const dd = d?.data ?? d;
-        const subs = dd?.subtitles || [];
-        const subId = subs.find((s) => /^(id|in)/i.test(s.language || '')) || subs.find((s) => /indonesia/i.test(s.label || '')) || null;
-        return { streamUrl: dd?.streamUrl || dd?.url || '', subtitleUrl: subId?.url || '', subtitles: subs };
-    },
-};
-
-// ---------- Source metadata for the UI ----------
 export const DRAMA_SOURCES = [
     { id: 'goodshort', label: 'GoodShort', live: true, note: 'Subtitle Indonesia • gratis, tanpa key' },
     { id: 'dramabox', label: 'DramaBox', live: true, note: 'Dubbing Indonesia • gratis, tanpa key' },
+    { id: 'nunodrama', label: 'NunoDrama', live: true, note: 'ShortMax sub/dub Indo • gratis, tanpa key' },
     { id: 'flickreels', label: 'FlickReels', live: true, note: 'Subtitle Indonesia • gratis, tanpa key' },
     { id: 'shortmax', label: 'ShortMax', live: true, note: 'Dubbing Indonesia • gratis, tanpa key' },
     { id: 'reelshort', label: 'ReelShort', live: true, note: 'Subtitle Indonesia • gratis, tanpa key' },
     { id: 'freereels', label: 'FreeReels', live: true, note: 'Subtitle id-ID • login tamu otomatis' },
-    { id: 'apishort', label: 'APIShort', key: 'apishort', note: 'ShortMax dubbing Indo • key gratis 100/hari' },
-    { id: 'dramabos', label: 'DramaBos', key: 'dramabos', note: '42 platform • key gratis 1.000/bulan' },
-    { id: 'dramaapi', label: 'DramaAPI ⚠ trial', key: 'dramaapi', note: 'TRIAL 7 hari saja, BUKAN gratis permanen' },
-    { id: 'melolo', label: 'Melolo ✕', dead: true, note: 'DITOLAK — katalog Inggris, cari "cinta" kosong' },
-    { id: 'radreel', label: 'RadReel ✕', dead: true, note: 'MATI — gateway Dramabos.asia' },
-    { id: 'meloshort', label: 'MeloShort ✕', dead: true, note: 'MATI — gateway Dramabos.asia' },
-    { id: 'netshort', label: 'NetShort ✕', dead: true, note: 'MATI — gateway Dramabos.asia' },
 ];
 
 // ============================================================
@@ -1760,51 +1660,193 @@ const komikkuApi = {
 async function kmTry(apiFn, htmlFn) {
     try { return await apiFn(); } catch (e) { return await htmlFn(); }
 }
+// ============================================================
+// KOMIK — KomikIndo (komikindo.ch), sumber KEDUA (di samping Komikku)
+// "Baca Komik Manga Bahasa Indonesia", FULL GRATIS, tanpa login/key.
+// WordPress + WP REST API publik. Terverifikasi LIVE 2026-12-08:
+//  REST /wp-json/wp/v2/manga: 9.617 judul, 97 halaman (100/hal),
+//  cari ?search=eleceed -> 1 hasil tepat, A-Z orderby=title;
+//  detail HTML /komik/{slug}/: cover, sinopsis, Status/Pengarang,
+//  daftar chapter LENGKAP (#chapter_list, Overgeared 352);
+//  gambar chapter di HTML: <img src=".../media/{id}/chapter-{n}/...webp|jpg"
+//  (CDN masterimage, domain berputar; ch1 20 gambar, ch351 21 gambar).
+//  IKLAN: situs memuat script iklan/popunder (windowylarvule,
+//  ileacringes, gtag) — aplikasi TIDAK PERNAH memuat script/iframe
+//  situs: hanya teks HTML yang di-parse regex, jadi iklan TIDAK PERNAH
+//  tampil di aplikasi. Tampilan bersih seperti Komikku.
+//  Hanya chapter gratis (situs ini memang gratis semua).
+// ============================================================
+const KI_BASE = 'https://komikindo.ch';
+const KI_API = `${KI_BASE}/wp-json/wp/v2/manga`;
+const kiHeaders = { 'User-Agent': UA_ANDROID, 'Accept': 'application/json, text/html, */*', 'Accept-Language': 'id-ID,id;q=0.9' };
+function kiNorm(x) {
+    if (!x || !x.slug) return null;
+    const og = x?.yoast_head_json?.og_image?.[0]?.url || '';
+    const genres = (x?.class_list || [])
+        .filter((c) => String(c).startsWith('genres-'))
+        .map((c) => String(c).slice(7).replace(/-/g, ' '));
+    return {
+        kind: 'comic', slug: x.slug,
+        title: decodeEnt(stripTags(x?.title?.rendered || '')),
+        image: og, type: '', updated: '', genres,
+        link: x.link || '', _source: 'komikindo',
+    };
+}
+async function kiRest(path) {
+    const d = await httpJson(KI_API + path, { headers: kiHeaders });
+    return Array.isArray(d) ? d : [];
+}
+function parseKiDetail(html, slug) {
+    const h = html || '';
+    let title = decodeEnt(stripTags((h.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1] || ''));
+    title = title.replace(/^Komik\s+/i, '').trim();
+    if (!title) title = decodeEnt(stripTags((h.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '')).replace(/^Komik\s+/i, '').replace(/\s*-\s*KomikIndo.*$/i, '').trim();
+    const cover = (h.match(/<img[^>]*itemprop="image"[^>]*src="([^"]+)"/i) || h.match(/<img[^>]*src="([^"]+)"[^>]*itemprop="image"/i) || [])[1] || '';
+    let syn = '';
+    const si = h.indexOf('Sinopsis');
+    if (si >= 0) syn = decodeEnt(stripTags(h.slice(si, si + 1800)).replace(/^Sinopsis\s*/i, '').trim()).slice(0, 600);
+    const info = {};
+    const infoRe = /<span[^>]*>\s*<b>([^<]+):<\/b>([\s\S]*?)<\/span>/gi;
+    let im;
+    while ((im = infoRe.exec(h)) !== null) {
+        const k = decodeEnt(stripTags(im[1])).trim();
+        const v = decodeEnt(stripTags(im[2])).trim();
+        if (k && v) info[k] = v;
+    }
+    const genres = [];
+    const gRe = /<a[^>]*>([^<]+)<\/a>/gi;
+    const typeFlag = (h.match(/class="typeflag ([A-Za-z]+)"/i) || [])[1] || '';
+    const chapters = [];
+    const listBlock = (h.match(/id="chapter_list"[^>]*>([\s\S]*?)<\/ul>/i) || [])[1] || '';
+    const chRe = /<span class="lchx">\s*<a[^>]+href="[^"]*\/([^"/]*-chapter-[\d.]+)\/?"[^>]*>([\s\S]*?)<\/a>/gi;
+    let cm;
+    while ((cm = chRe.exec(listBlock)) !== null) {
+        const chSlug = cm[1];
+        const num = (chSlug.match(/chapter-([\d.]+)/i) || [])[1] || '';
+        const t = decodeEnt(stripTags(cm[2])).replace(/^Chapter\s*/i, '').trim();
+        if (chSlug && num) chapters.push({ id: chSlug, title: `Chapter ${num}`, slug: chSlug, date: '', num, number: num, chapter_number: num });
+    }
+    // tanggal dari <span class="dt"> setelah tiap link chapter
+    const dtRe = /<span class="dt"[^>]*>[\s\S]*?>([^<]+)</gi;
+    const dates = [];
+    let dm;
+    while ((dm = dtRe.exec(listBlock)) !== null) dates.push(dm[1].trim());
+    chapters.forEach((c, i) => { if (dates[i]) c.date = dates[i]; });
+    return {
+        slug, title, image: cover, description: syn,
+        type: typeFlag || '', status: info['Status'] || '', author: info['Pengarang'] || '',
+        genres, chapters,
+    };
+}
+function parseKiChapterImages(html) {
+    const out = []; const seen = new Set();
+    const re = /<img[^>]+src="([^"]+)"[^>]*>/gi;
+    let m;
+    while ((m = re.exec(html || '')) !== null) {
+        let src = m[1].replace(/&amp;/g, '&').replace(/&#038;/g, '&');
+        if (!/\/media\/\d+\/chapter-[\d.]+\//.test(src)) continue;
+        if (!/\.(webp|jpe?g|png)(\?|#|$)/i.test(src)) continue;
+        // dedup antar domain fallback (URL sama, host berbeda) + query
+        const key = src.replace(/^https?:\/\/[^/]+/i, '').split('?')[0];
+        if (seen.has(key)) continue; seen.add(key);
+        out.push(src);
+    }
+    return out;
+}
+function parseKiPopular(html) {
+    const out = []; const seen = new Set();
+    // Seksi "Baca Komik Terpopuler Hari Ini" + widget "Komik Terpopuler":
+    // kartu .animepost berisi link /komik/, cover itemprop=image,
+    // typeflag (Manga/Manhwa/Manhua), dan chapter terbaru + tanggal.
+    const re = /<a[^>]+href="(?:https:\/\/komikindo\.ch)?\/komik\/([^"/]+)\/"[^>]*>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = re.exec(html || '')) !== null) {
+        const slug = m[1]; const inner = m[2];
+        if (seen.has(slug)) continue;
+        const img = (inner.match(/<img[^>]+src="([^"]+)"/i) || [])[1] || '';
+        const type = (inner.match(/class="typeflag ([A-Za-z]+)"/i) || [])[1] || '';
+        const title = decodeEnt(stripTags((inner.match(/title="Komik ([^"]+)"/i) || [])[1] || ''));
+        if (!title || !img) continue;
+        seen.add(slug);
+        out.push({ kind: 'comic', slug, title, image: img, type, updated: '', genres: [], link: `${KI_BASE}/komik/${slug}/`, _source: 'komikindo' });
+    }
+    return out;
+}
+export const komikindo = {
+    base: KI_BASE,
+    // Terbaru — REST, 100/halaman, urut tanggal terbaru dulu.
+    async latest(page = 1) {
+        const d = await kiRest(`?per_page=100&page=${Math.max(1, Number(page) || 1)}&orderby=date&order=desc`);
+        return d.map(kiNorm).filter(Boolean);
+    },
+    // Daftar A-Z — REST, 100/halaman, urut judul.
+    async list(page = 1) {
+        const d = await kiRest(`?per_page=100&page=${Math.max(1, Number(page) || 1)}&orderby=title&order=asc`);
+        return d.map(kiNorm).filter(Boolean);
+    },
+    // Populer — seksi "Terpopuler Hari Ini" + widget "Komik Terpopuler"
+    // di beranda (HTML). Dibuat DENGAN batas seksi (cutSection): tanpa itu
+    // regex /komik/ akan menyapu SEMUA tautan beranda (72 judul).
+    async popular() {
+        const html = await httpText(`${KI_BASE}/`, { headers: kiHeaders });
+        const out = []; const seen = new Set();
+        for (const seg of [
+            cutSection(html, 'Baca Komik Terpopuler Hari Ini', 'Pusat Informasi'),
+            cutSection(html, '>Komik Terpopuler</h2>', 'Koleksi Terbaru'),
+        ]) {
+            for (const it of parseKiPopular(seg)) {
+                if (!seen.has(it.slug)) { seen.add(it.slug); out.push(it); }
+            }
+        }
+        if (!out.length) throw new Error('Daftar populer KomikIndo kosong');
+        return out;
+    },
+    async search(q, page = 1) {
+        const d = await kiRest(`?search=${encodeURIComponent(q)}&per_page=100&page=${Math.max(1, Number(page) || 1)}`);
+        return d.map(kiNorm).filter(Boolean);
+    },
+    async detail(slug) {
+        const html = await httpText(`${KI_BASE}/komik/${encodeURIComponent(slug)}/`, { headers: kiHeaders });
+        const d = parseKiDetail(html, slug);
+        if (!d.title && !d.chapters.length) throw new Error('Detail KomikIndo tidak ditemukan');
+        return d;
+    },
+    async chapterImages(chapterSlug) {
+        const html = await httpText(`${KI_BASE}/${encodeURIComponent(chapterSlug)}/`, { headers: kiHeaders });
+        const imgs = parseKiChapterImages(html);
+        if (!imgs.length) throw new Error('Gambar chapter tidak ditemukan.');
+        return imgs;
+    },
+};
+
 export const KOMIK_SOURCES = [
     { id: 'komikku', label: 'Komikku', base: KM_BASE, note: 'Update harian • manga + manhwa + manhua' },
+    { id: 'komikindo', label: 'KomikIndo', base: KI_BASE, note: 'Full gratis • 9.617 judul • tanpa iklan di app' },
 ];
 // Unified komik client used by the views (source passed explicitly).
 // v1.3: JSON (otakudesu-be = data Komikku) first, HTML fallback.
 export const komik = {
-    client(/* source — only komikku in v2/v1.3 */) { return komikku; },
-    latest: (source = 'komikku') => kmTry(() => komikkuApi.latest(), () => komikku.latest()),
-    popular: (source = 'komikku') => kmTry(() => komikkuApi.popular(), () => komikku.popular()),
-    list: (source = 'komikku', type = '', page = 1) => kmTry(() => komikkuApi.list(type, page), () => komikku.list(type, page)),
-    search: (source = 'komikku', q) => kmTry(() => komikkuApi.search(q), () => komikku.search(q)),
-    detail: (source = 'komikku', slug) => kmTry(() => komikkuApi.detail(slug), () => komikku.detail(slug)),
+    client(source = 'komikku') { return source === 'komikindo' ? komikindo : komikku; },
+    latest: (source = 'komikku', page = 1) => source === 'komikindo' ? komikindo.latest(page) : kmTry(() => komikkuApi.latest(), () => komikku.latest()),
+    popular: (source = 'komikku') => source === 'komikindo' ? komikindo.popular() : kmTry(() => komikkuApi.popular(), () => komikku.popular()),
+    list: (source = 'komikku', type = '', page = 1) => source === 'komikindo' ? komikindo.list(page) : kmTry(() => komikkuApi.list(type, page), () => komikku.list(type, page)),
+    search: (source = 'komikku', q, page = 1) => source === 'komikindo' ? komikindo.search(q, page) : kmTry(() => komikkuApi.search(q), () => komikku.search(q)),
+    detail: (source = 'komikku', slug) => source === 'komikindo' ? komikindo.detail(slug) : kmTry(() => komikkuApi.detail(slug), () => komikku.detail(slug)),
     chapters: async (source = 'komikku', slug) => (await komik.detail(source, slug)).chapters || [],
-    getImages: (source = 'komikku', chapterSlug) => kmTry(() => komikkuApi.chapterImages(chapterSlug), () => komikku.chapterImages(chapterSlug)),
+    getImages: (source = 'komikku', chapterSlug) => source === 'komikindo' ? komikindo.chapterImages(chapterSlug) : kmTry(() => komikkuApi.chapterImages(chapterSlug), () => komikku.chapterImages(chapterSlug)),
 };
 
-// Legacy helper (kept for compatibility with older views)
-export async function getAllDramas(page = 1) {
-    const results = await Promise.allSettled([
-        goodshort.search('cinta', page),
-        flickreelsWeb.home(),
-        shortmaxWeb.home(),
-        reelshortWeb.home(),
-    ]);
-    const dramas = [];
-    const sources = ['goodshort', 'flickreels', 'shortmax', 'reelshort'];
-    results.forEach((result, idx) => {
-        if (result.status === 'fulfilled') {
-            const v = result.value;
-            const list = Array.isArray(v) ? v : v?.all || v?.sections?.flatMap((s) => s.items) || [];
-            list.forEach((item) => dramas.push({ ...item, _source: sources[idx] }));
-        }
-    });
-    return dramas;
-}
 
 // Test-only export of the komik HTML parsers (used by the Node test harness).
-export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList, parseAnichinCards, parseAnichinDetail, parseAnichinEpisode, aniDecodeEmbed, aniSlugFromHref, opSlugFromHref, aniCardsToList, aniHasNextPage, aniServerRank, parseAnichinGenres, otbMirrorRank };
+export const _test = { parseKomikList, parseKomikDetail, parseKomikChapterImages, cutSection, absImg, pickKomikImg, kmChapterItem, kmComicItem, normAnimeItem, normAnimeList, parseAnichinCards, parseAnichinDetail, parseAnichinEpisode, aniDecodeEmbed, aniSlugFromHref, opSlugFromHref, aniCardsToList, aniHasNextPage, aniServerRank, parseAnichinGenres, otbMirrorRank, parseNunoCards, parseNunoDetail, parseKiDetail, parseKiChapterImages, parseKiPopular, kiNorm };
 
 export default {
-    dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort,
+    dramabox, nunodrama,
     goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
-    apishort, dramabosLive, dramaapi, settings, DRAMA_SOURCES,
-    anime, oploverz, anichin, komik, komikku, KOMIK_SOURCES, getAllDramas,
+    prefetchPages, DRAMA_SOURCES,
+    anime, oploverz, anichin, komik, komikku, komikindo, KOMIK_SOURCES,
 };
+
 
 
 
