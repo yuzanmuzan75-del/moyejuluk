@@ -4,6 +4,19 @@
       <h1>Anime</h1>
     </header>
 
+    <!-- Source Tabs -->
+    <div class="tabs source-tabs">
+      <button
+        v-for="src in sources"
+        :key="src.id"
+        class="tab-btn"
+        :class="{ active: activeSource === src.id }"
+        @click="switchSource(src.id)"
+      >
+        {{ src.label }}
+      </button>
+    </div>
+
     <!-- Tabs -->
     <div class="tabs">
       <button 
@@ -28,7 +41,7 @@
           <ContentCard
             v-for="item in currentItems"
             :key="item.animeId"
-            :to="`/anime/${item.animeId}`"
+            :to="linkFor(item)"
             :poster="item.poster"
             :title="item.title"
             :episode="getEpisodeText(item)"
@@ -70,16 +83,30 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
-import { anime } from '../api';
+import { anime, oploverz, anichin } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
-const tabs = [
-  { id: 'ongoing', label: 'On Going' },
-  { id: 'complete', label: 'Tamat' },
-  { id: 'schedule', label: 'Jadwal' },
+// v1.3: 3 sumber anime Jepang/donghua sub Indo — Otakudesu (API),
+// Oploverz (wajik API), Anichin donghua (scrape anichin.moe).
+const sources = [
+  { id: 'otakudesu', label: 'Otakudesu' },
+  { id: 'oploverz', label: 'Oploverz' },
+  { id: 'anichin', label: 'Anichin (Donghua)' },
 ];
+const activeSource = ref('otakudesu');
+
+const tabs = computed(() => {
+  if (activeSource.value === 'otakudesu') {
+    return [
+      { id: 'ongoing', label: 'On Going' },
+      { id: 'complete', label: 'Tamat' },
+      { id: 'schedule', label: 'Jadwal' },
+    ];
+  }
+  return [{ id: 'latest', label: 'Terbaru' }];
+});
 
 const activeTab = ref('ongoing');
 const loading = ref(true);
@@ -91,16 +118,36 @@ const hasMore = ref(true);
 const ongoingAnime = ref([]);
 const completeAnime = ref([]);
 const scheduleData = ref([]);
+const oploverzItems = ref([]);
+const anichinItems = ref([]);
 
 const currentItems = computed(() => {
+  if (activeSource.value === 'oploverz') return oploverzItems.value;
+  if (activeSource.value === 'anichin') return anichinItems.value;
   return activeTab.value === 'ongoing' ? ongoingAnime.value : completeAnime.value;
 });
 
+// Kartu "Terbaru" Oploverz/Anichin adalah episode terbaru -> langsung
+// ke player; kartu serial -> ke halaman detail.
+const linkFor = (item) => {
+  if (item.watchId) return `/watch/anime/${encodeURIComponent(item.watchId)}`;
+  return `/anime/${encodeURIComponent(item.animeId)}`;
+};
+
 const getEpisodeText = (item) => {
+  if (activeSource.value !== 'otakudesu') return item.episodes || '';
   if (activeTab.value === 'ongoing') {
     return `Ep ${item.episodes}`;
   }
   return `${item.episodes} Eps`;
+};
+
+const switchSource = (srcId) => {
+  activeSource.value = srcId;
+  activeTab.value = srcId === 'otakudesu' ? 'ongoing' : 'latest';
+  page.value = 1;
+  hasMore.value = srcId === 'otakudesu';
+  loadData();
 };
 
 const switchTab = (tabId) => {
@@ -115,7 +162,19 @@ const loadData = async () => {
   error.value = '';
 
   try {
-    if (activeTab.value === 'schedule') {
+    if (activeSource.value === 'oploverz') {
+      if (oploverzItems.value.length === 0) {
+        const res = await oploverz.home();
+        oploverzItems.value = res?.data?.animeList || [];
+      }
+      hasMore.value = false;
+    } else if (activeSource.value === 'anichin') {
+      if (anichinItems.value.length === 0) {
+        const res = await anichin.home();
+        anichinItems.value = res?.data?.animeList || [];
+      }
+      hasMore.value = false;
+    } else if (activeTab.value === 'schedule') {
       if (scheduleData.value.length === 0) {
         const res = await anime.schedule();
         scheduleData.value = res?.data || [];
@@ -143,6 +202,7 @@ const loadData = async () => {
 
 const loadMore = async () => {
   if (loadingMore.value) return;
+  if (activeSource.value !== 'otakudesu') return; // Oploverz/Anichin: 1 halaman
   loadingMore.value = true;
   page.value++;
 
@@ -275,3 +335,4 @@ onMounted(() => {
   cursor: not-allowed;
 }
 </style>
+
