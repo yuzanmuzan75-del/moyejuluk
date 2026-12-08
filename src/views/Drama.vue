@@ -38,7 +38,11 @@
       <Loading v-if="loading" text="Memuat drama..." />
       <ErrorState v-else-if="error" :message="error" @retry="loadData" />
       <p v-if="!loading && !error && items.length > 0" class="count-label">{{ items.length }} judul</p>
-      <div v-else class="content-grid">
+      <!-- v1.7: grid TIDAK BOLEH v-else dari count-label di atas (bug v1.6:
+           saat items.length > 0, label yang tampil dan grid TIDAK PERNAH
+           dirender — counter naik 100 -> 150 tapi kartu cover tidak muncul).
+           Seperti Anime.vue (yang sudah pas): label v-if, grid tanpa v-else. -->
+      <div class="content-grid">
         <ContentCard
           v-for="item in items"
           :key="getItemId(item)"
@@ -58,6 +62,11 @@
         <button class="load-more-btn" @click="loadMore" :disabled="loadingMore">
           {{ loadingMore ? 'Memuat...' : 'Muat Lebih Banyak' }}
         </button>
+      </div>
+      <!-- v1.7: halaman berikut gagal -> pesan + coba lagi (jangan diam-diam kosong). -->
+      <div v-if="loadMoreError" class="load-more-error">
+        <p>{{ loadMoreError }}</p>
+        <button class="load-more-btn" @click="loadMore" :disabled="loadingMore">Coba Lagi</button>
       </div>
     </div>
   </div>
@@ -79,6 +88,7 @@ const items = ref([]);
 const loading = ref(false);
 const loadingMore = ref(false);
 const error = ref('');
+const loadMoreError = ref('');
 const page = ref(1);
 const hasMore = ref(false);
 
@@ -140,6 +150,7 @@ const getEpisodeCount = (item) => item.episodes || item.chapterCount || item.epi
 const loadData = async () => {
   loading.value = true;
   error.value = '';
+  loadMoreError.value = '';
   items.value = [];
   page.value = 1;
   hasMore.value = false;
@@ -188,7 +199,7 @@ const loadData = async () => {
           res = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 3;
         } else {
           const r = await prefetchPages((p) => dramabox.channel(dbSub.value, p), [1, 2]);
-          res = r.items; page.value = r.lastPage || 1; hasMore.value = false;
+          res = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 2;
         }
         break;
       }
@@ -218,10 +229,15 @@ const loadData = async () => {
         } else { res = await freereels.feed(); }
         break;
       }
-      // v1.6: NunoDrama (baru) — For You 20 judul (HTML 1 halaman;
-      // paginasi daftar lewat API situs yang diblokir 403 — cari untuk
-      // lebih banyak; putar via ShortMax, lihat DramaDetail/Watch).
-      case 'nunodrama': res = await nunodrama.home(); break;
+      // v1.7: NunoDrama — 'Semua' = browse katalog (search 'a', 20/hal,
+      // paginasi nyata) — 5 halaman paralel = 100 judul langsung, lalu
+      // "Muat Lebih Banyak" lanjut halaman 6+. Sebelumnya hanya home()
+      // 1 halaman tanpa tombol load more (user: mentok 88, tanpa tombol).
+      case 'nunodrama': {
+        const r = await prefetchPages((p) => nunodrama.browse(p), [1, 2, 3, 4, 5]);
+        res = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 5;
+        break;
+      }
       default: res = [];
     }
     items.value = Array.isArray(res) ? res : [];
@@ -245,6 +261,7 @@ const dedupAppend = (list) => {
 const loadMore = async () => {
   if (loadingMore.value) return;
   loadingMore.value = true;
+  loadMoreError.value = '';
   page.value++;
   try {
     switch (activeTab.value) {
@@ -274,9 +291,16 @@ const loadMore = async () => {
         dedupAppend(r.items); frNext.value = r.next; hasMore.value = !!r.next;
         break;
       }
+      // v1.7: NunoDrama kini punya load more (browse halaman berikut).
+      case 'nunodrama': { const d = await nunodrama.browse(page.value); dedupAppend(d); hasMore.value = d.length >= 20; break; }
       default: hasMore.value = false; return;
     }
   } catch (e) {
+    // v1.7: halaman berikut gagal -> kembalikan nomor halaman (supaya
+    // "Coba Lagi" mengambil halaman yang sama, bukan melompat), tampilkan
+    // pesan — jangan diam-diam kosong seperti sebelumnya.
+    page.value--;
+    loadMoreError.value = 'Gagal memuat halaman berikut: ' + (e.message || 'coba lagi.');
     console.error(e);
   } finally {
     loadingMore.value = false;
@@ -339,11 +363,14 @@ onMounted(loadData);
 }
 .empty-state { text-align: center; padding: var(--space-xl); color: var(--text-secondary); }
 .load-more { padding: var(--space-lg) 0; text-align: center; }
+.load-more-error { padding: 0 0 var(--space-lg); text-align: center; color: var(--text-secondary); font-size: var(--font-size-sm); }
+.load-more-error p { margin-bottom: var(--space-sm); }
 .load-more-btn {
   background: var(--bg-card); color: var(--text-primary);
   padding: var(--space-md) var(--space-xl); border-radius: var(--radius-md); font-weight: 500;
 }
 .load-more-btn:disabled { opacity: 0.5; }
 </style>
+
 
 
