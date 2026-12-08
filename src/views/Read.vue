@@ -46,6 +46,7 @@
           :alt="`Page ${index + 1}`"
           class="comic-page"
           loading="lazy"
+          referrerpolicy="no-referrer"
           @load="onImageLoad(index)"
         />
       </div>
@@ -354,4 +355,5 @@ onMounted(loadChapter);
   cursor: pointer;
 }
 </style>
+
 
