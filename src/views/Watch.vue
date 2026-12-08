@@ -96,6 +96,18 @@
           </button>
         </div>
         <!-- v1.5: navigasi episode tanpa kembali ke daftar -->
+        <!-- v2.2: unduh episode — hanya sumber standar + episode gratis.
+             NunoDrama/ShortMax tidak bisa diunduh (segmen terenkripsi). -->
+        <div class="dl-row" v-if="canDownload || dlState.active || dlDone">
+          <button v-if="!dlState.active && !dlDone" class="dl-btn" @click.stop="startDownload">⬇ Unduh episode ini</button>
+          <button v-if="!dlState.active && dlDone" class="dl-btn dl-done" @click.stop="$router.push('/downloads')">✓ Tersimpan di Unduhan</button>
+          <div v-if="dlState.active" class="dl-progress">
+            <div class="dl-bar"><div class="dl-fill" :style="{ width: dlState.percent + '%' }"></div></div>
+            <span class="dl-text">{{ dlState.label }}</span>
+            <button class="dl-cancel" @click.stop="cancelDownload">Batal</button>
+          </div>
+          <p v-if="dlState.error" class="dl-error">{{ dlState.error }}</p>
+        </div>
         <div class="swipe-nav-row" v-if="chapters.length > 1">
           <button class="swipe-nav-btn" :disabled="!hasPrevChapter" @click.stop="switchEpisode(-1)">‹ Sebelumnya</button>
           <span class="swipe-hint">Geser ↑ ep berikut • ↓ ep sebelum</span>
@@ -142,6 +154,7 @@ import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 import { useSubscription } from '../composables/useSubscription';
 import { Browser } from '@capacitor/browser';
+import { DOWNLOADABLE_SOURCES, downloadEpisode, findDownload, formatSize } from '../downloads';
 
 const route = useRoute();
 const router = useRouter();
@@ -164,6 +177,7 @@ const episodeParam = ref(route.params.episode || '0'); // 0-based for DramaBox
 const videoRef = ref(null);
 const videoUrl = ref('');
 const title = ref('');
+const cover = ref(''); // v2.2: cover judul untuk kartu Unduhan
 const currentEpisode = ref('');
 const currentChapterIndex = ref(0);
 const chapters = ref([]);
@@ -539,6 +553,36 @@ const openNunoPlayer = async () => {
   catch { window.open(url, '_blank'); }
 };
 
+// v2.2: unduh episode — HANYA sumber standar + episode gratis.
+// videoUrl.value adalah URL yang baru saja berhasil di-resolve untuk
+// pemutaran (tanda tangan masih segar). NunoDrama/ShortMax tidak masuk
+// DOWNLOADABLE_SOURCES (segmen terenkripsi) sehingga tombol tidak muncul.
+const dlState = ref({ active: false, percent: 0, label: '', error: '' });
+const dlDone = ref(false);
+let dlCancelFlag = false;
+const canDownload = computed(() =>
+  DOWNLOADABLE_SOURCES.includes(source.value)
+  && !!videoUrl.value && !error.value && !isLocked.value && !epLocked.value
+  && !dlState.value.active,
+);
+const startDownload = async () => {
+  if (!canDownload.value) return;
+  dlCancelFlag = false;
+  dlState.value = { active: true, percent: 0, label: 'Memulai unduhan…', error: '' };
+  try {
+    await downloadEpisode(
+      { source: source.value, titleId: id.value, title: title.value, cover: cover.value, episode: Number(currentEpisode.value) || 1, videoUrl: videoUrl.value },
+      (p) => { dlState.value = { active: true, percent: p.percent || 0, label: p.label || `${formatSize(p.downloaded)} / ${p.total ? formatSize(p.total) : '…'}`, error: '' }; },
+      () => dlCancelFlag,
+    );
+    dlState.value = { active: false, percent: 100, label: '', error: '' };
+    dlDone.value = true;
+  } catch (e) {
+    dlState.value = { active: false, percent: 0, label: '', error: e.message === 'Dibatalkan' ? 'Unduhan dibatalkan.' : 'Gagal mengunduh: ' + (e.message || '') };
+  }
+};
+const cancelDownload = () => { dlCancelFlag = true; };
+
 // ------------------------------------------------------------------
 // v2.0: cache detail per judul + preload episode berikut.
 // Dulu loadVideo fetch ulang detail SETIAP ganti episode (lambat) dan
@@ -555,12 +599,13 @@ const urlCache = new Map(); // epIndex -> { url, useHls, subtitleUrl }
 const loadTitleData = async () => {
   const key = source.value + ':' + id.value;
   if (cachedTitle && cachedTitle.key === key) return cachedTitle;
-  const td = { key, title: '', chapters: [], total: 0, extra: {} };
+  const td = { key, title: '', cover: '', chapters: [], total: 0, extra: {} };
   switch (source.value) {
     case 'dramabox': {
       const res = await dramabox.detail(id.value);
       const d = res?.data || res;
       td.title = d?.bookName || d?.name || '';
+      td.cover = d?.cover || '';
       td.total = d?.chapterCount || 0;
       try {
         const cr = await dramabox.chapters(id.value);
@@ -573,6 +618,7 @@ const loadTitleData = async () => {
     case 'goodshort': {
       const det = await goodshort.detail(id.value);
       td.title = det?.bookName || det?.name || '';
+      td.cover = det?.cover || det?.book?.cover || '';
       const recs = await goodshort.chaptersAll(id.value);
       td.total = recs.length;
       td.chapters = recs.map((r, i) => ({ chapterIndex: i, title: r.chapterName || `Episode ${i + 1}`, locked: !r.m3u8Path }));
@@ -582,6 +628,7 @@ const loadTitleData = async () => {
     case 'flickreels': {
       const det = await flickreelsWeb.detail(id.value);
       td.title = det?.title || '';
+      td.cover = det?.cover || '';
       const eps = det?.episodes || [];
       td.chapters = eps.map((e, i) => ({ chapterIndex: i, title: e.title, locked: e.locked }));
       td.total = eps.length;
@@ -604,6 +651,7 @@ const loadTitleData = async () => {
       const hit = found.find((x) => x.slug === id.value) || found[0];
       if (!hit) throw new Error('Drama ReelShort tidak ditemukan');
       td.title = hit.title || '';
+      td.cover = hit?.cover || '';
       const { bookId: bid, episodes: eps } = await reelshortWeb.episodes(hit.slug, hit.bookId);
       td.chapters = eps.map((e, i) => ({ chapterIndex: i, chapterId: e.chapterId, episode: e.episode }));
       td.total = eps.length;
@@ -613,6 +661,7 @@ const loadTitleData = async () => {
     case 'freereels': {
       const det = await freereels.detail(id.value);
       td.title = det?.title || '';
+      td.cover = det?.cover || '';
       const eps = det?.episodes || [];
       td.chapters = eps.map((e, i) => ({ chapterIndex: i, title: e.title }));
       td.total = eps.length;
@@ -701,6 +750,8 @@ const loadVideo = async ({ silent = false } = {}) => {
   error.value = '';
   isLocked.value = false;
   epLocked.value = false;
+  dlState.value = { active: false, percent: 0, label: '', error: '' };
+  dlDone.value = false;
 
   // Check subscription for drama (not anime)
   if (source.value !== 'anime' && !canWatchDrama.value) {
@@ -717,6 +768,7 @@ const loadVideo = async ({ silent = false } = {}) => {
   try {
     const td = await loadTitleData();
     title.value = td.title;
+    cover.value = td.cover || '';
     chapters.value = td.chapters;
     totalEpisodes.value = td.total;
 
@@ -741,6 +793,7 @@ const loadVideo = async ({ silent = false } = {}) => {
     }
     if (resolved.subtitleUrl) await loadSubtitle(resolved.subtitleUrl);
     videoUrl.value = resolved.url;
+    dlDone.value = !!findDownload(source.value, id.value, epNumber);
     useHls.value = !!resolved.useHls;
     if (source.value !== 'anime' && !isSubscribed.value && !trialCounted.value) {
       // Increment trial count on successful video load
@@ -1028,6 +1081,20 @@ watch(() => route.params.episode, (newEp) => {
   color: #fff;
 }
 
+/* v2.2: unduh episode */
+.dl-row { margin-top: 10px; }
+.dl-btn {
+  padding: 8px 14px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #f6610f; background: transparent; color: #ff6b35; font-weight: 600;
+}
+.dl-btn.dl-done { border-color: #27ae60; color: #2ecc71; }
+.dl-progress { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.dl-bar { flex: 1; height: 6px; background: rgba(255,255,255,0.15); border-radius: 3px; overflow: hidden; }
+.dl-fill { height: 100%; background: #f6610f; }
+.dl-text { font-size: 12px; opacity: 0.8; }
+.dl-cancel { background: none; border: 1px solid rgba(255,255,255,0.3); color: inherit; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+.dl-error { color: #ff8a80; font-size: 12px; margin: 4px 0 0; }
+
 .video-info {
   padding: var(--space-md);
   background: var(--bg-primary);
@@ -1204,5 +1271,6 @@ body.feed-mode .navbar {
   display: none !important;
 }
 </style>
+
 
 
