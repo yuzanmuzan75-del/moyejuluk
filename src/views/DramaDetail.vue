@@ -225,15 +225,21 @@ const loadData = async () => {
         break;
       }
 
-      // ---------- legacy Dramabos gateway (dead, kept) ----------
-      case 'dramabox':
+      // ---------- v1.5b: DramaBox — web langsung dramaboxdb.com ----------
+      case 'dramabox': {
         res = await dramabox.detail(id.value);
-        data.value = res?.data || res;
-        try {
-          epRes = await dramabox.chapters(id.value);
-          episodes.value = epRes?.data?.chapters || epRes?.data || epRes || [];
-        } catch (e) { console.log('No chapters found'); }
+        data.value = res || {};
+        const ch = await dramabox.chapters(id.value);
+        episodes.value = (ch?.data?.chapters || []).map((e, idx) => ({
+          ...e, chapterIndex: e.chapterIndex ?? idx,
+          title: `Episode ${(e.chapterIndex ?? idx) + 1}`,
+        }));
+        const locked = episodes.value.filter((e) => e.locked).length;
+        if (locked > 0) lockNote.value = `Gratis ${episodes.value.length - locked} episode pertama (dubbing Indonesia); ${locked} episode berikutnya terkunci di server (berbayar).`;
         break;
+      }
+
+      // ---------- legacy Dramabos gateway (dead, kept) ----------
       case 'shortmax-old':
         res = await shortmax.episodes(id.value);
         data.value = res?.data || res;
@@ -444,4 +450,5 @@ onMounted(loadData);
   text-decoration: none;
 }
 </style>
+
 
