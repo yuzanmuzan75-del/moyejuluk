@@ -58,6 +58,7 @@
 
       <!-- Anime Grid -->
       <template v-else-if="activeTab !== 'schedule'">
+        <p v-if="!loading && !error && items.length > 0" class="count-label">{{ items.length }} judul</p>
         <div class="content-grid">
           <ContentCard
             v-for="item in items"
@@ -117,7 +118,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
-import { anime, oploverz, anichin } from '../api';
+import { anime, oploverz, anichin, prefetchPages } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -207,7 +208,9 @@ const getEpisodeText = (item) => {
 
 const switchSource = (srcId) => {
   activeSource.value = srcId;
-  activeTab.value = srcId === 'otakudesu' ? 'ongoing' : 'latest';
+  // v1.6: Oploverz 'Terbaru' cuma 5 judul (isi API-nya memang segitu) —
+  // default ke 'Daftar A-Z' (450 judul) supaya langsung banyak.
+  activeTab.value = srcId === 'otakudesu' ? 'ongoing' : srcId === 'oploverz' ? 'directory' : 'latest';
   genreSlug.value = '';
   page.value = 1;
   loadData();
@@ -251,22 +254,26 @@ const loadData = async () => {
     if (activeTab.value === 'genre') {
       await loadGenreOptions();
       if (!genreSlug.value) { loading.value = false; return; }
-      const res = activeSource.value === 'anichin'
-        ? await anichin.genreList(genreSlug.value, 1)
-        : await anime.genreList(genreSlug.value, 1);
-      items.value = res?.data?.animeList || [];
-      // Anichin genres paginate; Otakudesu genre API returns one page.
-      hasMore.value = activeSource.value === 'anichin' ? !!(res?.data?.hasMore) : false;
+      if (activeSource.value === 'anichin') {
+        // v1.6: genre Anichin 10/halaman — 5 halaman paralel = ~50 judul.
+        const r = await prefetchPages((p) => anichin.genreList(genreSlug.value, p), [1, 2, 3, 4, 5]);
+        items.value = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 5;
+      } else {
+        const res = await anime.genreList(genreSlug.value, 1);
+        items.value = res?.data?.animeList || [];
+        // Otakudesu genre API returns one page.
+        hasMore.value = false;
+      }
       return;
     }
     if (activeSource.value === 'oploverz') {
       if (activeTab.value === 'directory') {
-        // v1.5: directory = 450 judul tanpa poster dari API — tampilkan
-        // 30 pertama, sisanya lewat "Muat Lebih Banyak"; poster tiap
-        // batch diambil di background (lihat ensureDirectoryPosters).
+        // v1.6: directory = 450 judul tanpa poster dari API — tampilkan
+        // 60 pertama (2 batch), sisanya lewat "Muat Lebih Banyak"; poster
+        // tiap batch diambil di background (lihat ensureDirectoryPosters).
         const res = await oploverz.directory();
         directoryAll.value = res?.data?.animeList || [];
-        items.value = directoryAll.value.slice(0, DIR_PAGE_SIZE);
+        items.value = directoryAll.value.slice(0, DIR_PAGE_SIZE * 2);
         hasMore.value = directoryAll.value.length > items.value.length;
         ensureDirectoryPosters(items.value);
       } else {
@@ -277,17 +284,18 @@ const loadData = async () => {
       return;
     }
     if (activeSource.value === 'anichin') {
-      const res = activeTab.value === 'complete'
-        ? await anichin.complete(1)
-        : await anichin.home(1);
-      items.value = res?.data?.animeList || [];
-      hasMore.value = !!(res?.data?.hasMore);
+      // v1.6: 5 halaman paralel (~36/hal) = ~170 judul langsung.
+      const fn = activeTab.value === 'complete' ? (p) => anichin.complete(p) : (p) => anichin.home(p);
+      const r = await prefetchPages(fn, [1, 2, 3, 4, 5]);
+      items.value = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 5;
       return;
     }
-    // Otakudesu
-    const res = activeTab.value === 'complete' ? await anime.complete(1) : await anime.ongoing(1);
-    items.value = res?.data?.animeList || [];
-    hasMore.value = items.value.length >= 10;
+    // Otakudesu — v1.6: 4 halaman paralel (25/hal) = 100 judul langsung.
+    {
+      const fn = activeTab.value === 'complete' ? (p) => anime.complete(p) : (p) => anime.ongoing(p);
+      const r = await prefetchPages(fn, [1, 2, 3, 4]);
+      items.value = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 4;
+    }
   } catch (e) {
     error.value = 'Gagal memuat dari ' + sourceLabel.value + '. Periksa internet, atau coba sumber lain di bawah.';
     console.error('Anime load error:', e);
@@ -396,6 +404,11 @@ onMounted(() => {
   font-size: var(--font-size-sm);
 }
 
+.count-label {
+  padding: 0 var(--space-md); margin-bottom: var(--space-sm);
+  font-size: var(--font-size-xs); color: var(--text-secondary);
+}
+
 .content-container {
   padding: 0 var(--space-md);
   padding-bottom: calc(var(--navbar-height) + var(--space-xl));
@@ -481,4 +494,5 @@ onMounted(() => {
   font-weight: 600;
 }
 </style>
+
 
