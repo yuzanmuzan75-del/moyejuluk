@@ -1,14 +1,12 @@
 <template>
   <router-link :to="to" class="content-card" :class="{ horizontal }">
     <div class="card-poster">
-      <img
-        v-if="poster && !imgFailed"
+      <CoverImg
+        v-if="poster"
         :key="poster"
         :src="poster"
         :alt="title"
-        loading="lazy"
-        referrerpolicy="no-referrer"
-        @error="imgFailed = true"
+        :fetch-referer="fetchReferer"
       />
       <div v-else class="poster-placeholder">
         <span>{{ title?.charAt(0) || '?' }}</span>
@@ -24,10 +22,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
-
-const imgFailed = ref(false);
-watch(() => props.poster, () => { imgFailed.value = false; });
+import CoverImg from './CoverImg.vue';
 
 const props = defineProps({
   to: { type: [String, Object], required: true },
@@ -37,6 +32,11 @@ const props = defineProps({
   badge: { type: String, default: '' },
   episode: { type: [String, Number], default: '' },
   horizontal: { type: Boolean, default: false },
+  // v1.5: host that hotlink-protects its covers (e.g. 'https://anichin.moe/').
+  // CoverImg then fetches the bytes natively with that Referer instead of
+  // a plain <img>. Empty = plain <img> like before (Komikku, Otakudesu,
+  // Oploverz, drama — untouched).
+  fetchReferer: { type: String, default: '' },
 });
 
 </script>
@@ -146,4 +146,5 @@ const props = defineProps({
   overflow: hidden;
 }
 </style>
+
 
