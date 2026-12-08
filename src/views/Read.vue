@@ -163,7 +163,7 @@ const loadChapter = async () => {
   }
 
   try {
-    // Get chapter images (Komikku / ZeroneWatch)
+    // Get chapter images (Komikku)
     const imgs = await komik.getImages(komikSource, chapterId.value);
     images.value = Array.isArray(imgs) ? imgs.map((u) => ({ url: u })) : [];
 
