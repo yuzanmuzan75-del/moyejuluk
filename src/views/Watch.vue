@@ -37,10 +37,13 @@
         controls
         autoplay
         playsinline
+        crossorigin="anonymous"
         class="video-player"
         @error="onVideoError"
         @ended="onVideoEnded"
-      ></video>
+      >
+        <track v-if="subtitleBlobUrl" kind="subtitles" label="Indonesia" srclang="id" :src="subtitleBlobUrl" default />
+      </video>
       <div v-else class="no-video">
         <p>Video tidak tersedia</p>
         <p class="hint">Pastikan episode sudah tersedia</p>
@@ -101,7 +104,11 @@
 <script setup>
 import { ref, computed, onMounted, watch, inject } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort, anime } from '../api';
+import {
+  dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort, anime,
+  goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
+  apishort, dramabosLive, dramaapi,
+} from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 import { useSubscription } from '../composables/useSubscription';
@@ -135,6 +142,26 @@ const error = ref('');
 const resolution = ref('480p');
 const resolutions = ['360p', '480p', '720p', '1080p'];
 const autoplayEnabled = ref(true); // Default ON
+const subtitleBlobUrl = ref('');
+const subtitleRawUrl = ref('');
+
+// Subtitle .vtt -> blob URL so <track> works without CORS on the subtitle host.
+// Falls back to the raw URL if the fetch fails.
+const loadSubtitle = async (url) => {
+  if (subtitleBlobUrl.value) URL.revokeObjectURL(subtitleBlobUrl.value);
+  subtitleBlobUrl.value = '';
+  if (!url) return;
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const text = await r.text();
+    if (!text.includes('-->')) throw new Error('bukan VTT');
+    subtitleBlobUrl.value = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
+  } catch (e) {
+    console.log('Subtitle blob gagal, pakai URL langsung:', e.message);
+    subtitleBlobUrl.value = url;
+  }
+};
 
 const toggleAutoplay = () => {
   autoplayEnabled.value = !autoplayEnabled.value;
@@ -176,6 +203,7 @@ const loadVideo = async () => {
   loading.value = true;
   error.value = '';
   videoUrl.value = '';
+  subtitleBlobUrl.value = '';
   isLocked.value = false;
 
   // Check subscription for drama (not anime)
@@ -313,6 +341,108 @@ const loadVideo = async () => {
         totalEpisodes.value = episodes.length;
         break;
         
+      case 'goodshort': {
+        const det = await goodshort.detail(id.value);
+        title.value = det?.bookName || det?.name || '';
+        const recs = await goodshort.chaptersAll(id.value);
+        totalEpisodes.value = recs.length;
+        chapters.value = recs.map((r, i) => ({ chapterIndex: i, title: r.chapterName || `Episode ${i + 1}`, locked: !r.m3u8Path }));
+        const rec = recs[epIndex];
+        if (!rec) { error.value = 'Episode tidak ditemukan'; break; }
+        if (!rec.m3u8Path) { error.value = `Episode ${epNumber} terkunci di server GoodShort (berbayar). Gratis hanya episode awal.`; break; }
+        videoUrl.value = rec.m3u8Path;
+        break;
+      }
+
+      case 'flickreels': {
+        const det = await flickreelsWeb.detail(id.value);
+        title.value = det?.title || '';
+        const eps = det?.episodes || [];
+        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: e.title, locked: e.locked }));
+        totalEpisodes.value = eps.length;
+        if (eps[epIndex]?.locked) { error.value = `Episode ${epNumber} terkunci di server FlickReels (berbayar).`; break; }
+        videoUrl.value = await flickreelsWeb.stream(id.value, epNumber);
+        break;
+      }
+
+      case 'shortmax': {
+        const det = await shortmaxWeb.detail(id.value);
+        title.value = det?.shortPlayName || '';
+        const eps = det?.episodeList || [];
+        chapters.value = eps.map((e) => ({ chapterIndex: e.episodeNum - 1, title: `Episode ${e.episodeNum}`, locked: !e.encryptedVideoUrl }));
+        totalEpisodes.value = eps.length;
+        const ep = eps[epIndex];
+        if (!ep) { error.value = 'Episode tidak ditemukan'; break; }
+        videoUrl.value = shortmaxWeb.videoUrlFromEpisode(ep);
+        if (!videoUrl.value) { error.value = `Episode ${epNumber} terkunci di server ShortMax (berbayar). Gratis episode 1–${det.lockBegin || '?'}.`; break; }
+        break;
+      }
+
+      case 'reelshort': {
+        const found = await reelshortWeb.search(id.value);
+        const hit = found.find((x) => x.slug === id.value) || found[0];
+        if (!hit) { error.value = 'Drama ReelShort tidak ditemukan'; break; }
+        title.value = hit.title || '';
+        const { bookId: bid, episodes: eps } = await reelshortWeb.episodes(hit.slug, hit.bookId);
+        chapters.value = eps.map((e, i) => ({ chapterIndex: i, chapterId: e.chapterId, episode: e.episode }));
+        totalEpisodes.value = eps.length;
+        const ep = eps[epIndex];
+        if (!ep) { error.value = 'Episode tidak ditemukan'; break; }
+        videoUrl.value = await reelshortWeb.video(hit.slug, bid, ep.episode, ep.chapterId);
+        break;
+      }
+
+      case 'freereels': {
+        const det = await freereels.detail(id.value);
+        title.value = det?.title || '';
+        const eps = det?.episodes || [];
+        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: e.title }));
+        totalEpisodes.value = eps.length;
+        const ep = eps[epIndex];
+        if (!ep?.videoUrl) { error.value = 'Video episode ini tidak tersedia (mungkin terkunci).'; break; }
+        videoUrl.value = ep.videoUrl;
+        if (det.subtitleUrl) await loadSubtitle(det.subtitleUrl);
+        break;
+      }
+
+      case 'apishort': {
+        const det = await apishort.detail(id.value);
+        title.value = det?.title || '';
+        const eps = await apishort.episodes(id.value);
+        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: `Episode ${e.episode}` }));
+        totalEpisodes.value = eps.length;
+        const ep = eps[epIndex];
+        if (!ep?.videoUrl) { error.value = 'Video episode ini tidak tersedia.'; break; }
+        videoUrl.value = ep.videoUrl;
+        break;
+      }
+
+      case 'dramabos': {
+        const det = await dramabosLive.detail(id.value);
+        title.value = det?.title || '';
+        const eps = await dramabosLive.episodes(id.value);
+        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: `Episode ${e.episode}` }));
+        totalEpisodes.value = eps.length;
+        let url = eps[epIndex]?.videoUrl || '';
+        if (!url) url = await dramabosLive.play(id.value);
+        if (!url) { error.value = 'Video episode ini tidak tersedia.'; break; }
+        videoUrl.value = url;
+        break;
+      }
+
+      case 'dramaapi': {
+        const det = await dramaapi.detail(id.value);
+        title.value = det?.title || '';
+        const eps = await dramaapi.episodes(id.value);
+        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: `Episode ${e.episode}` }));
+        totalEpisodes.value = eps.length;
+        const p = await dramaapi.play(id.value, epNumber);
+        if (!p.streamUrl) { error.value = 'Video episode ini tidak tersedia.'; break; }
+        videoUrl.value = p.streamUrl;
+        if (p.subtitleUrl) await loadSubtitle(p.subtitleUrl);
+        break;
+      }
+
       case 'anime':
         // Sansekai getvideo API - episodeParam is the chapter.url
         res = await anime.getVideo(episodeParam.value, resolution.value);
@@ -558,3 +688,4 @@ watch(() => route.params.episode, (newEp) => {
   cursor: pointer;
 }
 </style>
+
