@@ -1,95 +1,112 @@
 <template>
-  <div class="watch-page">
-    <!-- Header -->
-    <header class="watch-header">
-      <button class="back-btn" @click="$router.back()">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="15 18 9 12 15 6"/>
-        </svg>
-      </button>
-      <h1>{{ title || 'Sedang Memutar' }}</h1>
-    </header>
-
-    <!-- Video Player -->
-    <!-- v1.5: geser vertikal di area video = ganti episode (↑ berikutnya,
-         ↓ sebelumnya, seperti aplikasi drama pendek). Hanya aktif di area
-         video; touch-action pan-x supaya swipe vertikal tidak di-scroll
-         halaman. Tombol Sebelumnya/Berikutnya di bawah sebagai cadangan. -->
+  <!-- v2.0: mode feed ala TikTok — satu layar video penuh per episode.
+       Header + info jadi overlay di atas video; daftar episode pindah
+       ke bottom sheet (tombol "Episode" di header). Geser vertikal
+       langsung memindahkan video (drag mengikuti jari + animasi slide),
+       TANPA lewat menu episode. Navbar bawah disembunyikan selama
+       menonton (body.feed-mode, lihat <style> global di bawah). -->
+  <div class="watch-page feed-mode">
     <div
-      class="player-container"
-      @touchstart.passive="onTouchStart"
-      @touchend.passive="onTouchEnd"
+      class="feed-stage"
+      :style="stageStyle"
+      @touchstart.passive="onFeedTouchStart"
+      @touchmove.passive="onFeedTouchMove"
+      @touchend.passive="onFeedTouchEnd"
     >
-      <Loading v-if="loading" />
-      <!-- v1.8: kalau NunoDrama gagal, tawarkan coba judul yang sama
-           langsung di ShortMax (BookID = shortPlayId, sumber yang sama). -->
-      <template v-else-if="error">
-        <ErrorState :message="error" @retry="loadVideo" />
-        <button v-if="source === 'nunodrama'" class="fallback-btn" @click="tryShortMaxDirect">Coba di ShortMax</button>
-      </template>
-      
-      <!-- Locked Content -->
-      <div v-else-if="isLocked" class="locked-content">
-        <div class="lock-icon">
-          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+      <!-- Header (overlay atas video) -->
+      <header class="watch-header">
+        <button class="back-btn" @click="$router.back()">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="15 18 9 12 15 6"/>
           </svg>
-        </div>
-        <h3>Konten Terkunci</h3>
-        <p>Trial gratis kamu sudah habis. Berlangganan untuk melanjutkan menonton.</p>
-        <button class="subscribe-btn" @click="showPaywall">
-          Berlangganan Rp 10.000/bulan
         </button>
-      </div>
-      
-      <video
-        v-else-if="videoUrl"
-        ref="videoRef"
-        :src="useHls ? undefined : videoUrl"
-        controls
-        autoplay
-        playsinline
-        class="video-player"
-        @error="onVideoError"
-        @ended="onVideoEnded"
-      >
-        <track v-if="subtitleBlobUrl" kind="subtitles" label="Indonesia" srclang="id" :src="subtitleBlobUrl" default />
-      </video>
-      <div v-else class="no-video">
-        <p>Video tidak tersedia</p>
-        <p class="hint">Pastikan episode sudah tersedia</p>
+        <h1>{{ title || 'Sedang Memutar' }}</h1>
+        <button v-if="chapters.length > 1" class="episode-open-btn" @click.stop="sheetOpen = true">
+          ☰ Episode
+        </button>
+      </header>
+
+      <!-- Video Player -->
+      <div class="player-container">
+        <Loading v-if="loading" />
+        <!-- v1.8: kalau NunoDrama gagal, tawarkan coba judul yang sama
+             langsung di ShortMax (BookID = shortPlayId, sumber yang sama). -->
+        <template v-else-if="error">
+          <ErrorState :message="error" @retry="loadVideo" />
+          <button v-if="source === 'nunodrama'" class="fallback-btn" @click="tryShortMaxDirect">Coba di ShortMax</button>
+        </template>
+
+        <!-- Locked Content -->
+        <div v-else-if="isLocked" class="locked-content">
+          <div class="lock-icon">
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+          </div>
+          <h3>Konten Terkunci</h3>
+          <p>Trial gratis kamu sudah habis. Berlangganan untuk melanjutkan menonton.</p>
+          <button class="subscribe-btn" @click="showPaywall">
+            Berlangganan Rp 10.000/bulan
+          </button>
+        </div>
+
+        <video
+          v-else-if="videoUrl"
+          ref="videoRef"
+          :src="useHls ? undefined : videoUrl"
+          controls
+          autoplay
+          playsinline
+          class="video-player"
+          @error="onVideoError"
+          @ended="onVideoEnded"
+          @playing="resolveFirstFrame"
+          @canplay="resolveFirstFrame"
+        >
+          <track v-if="subtitleBlobUrl" kind="subtitles" label="Indonesia" srclang="id" :src="subtitleBlobUrl" default />
+        </video>
+        <div v-else class="no-video">
+          <p>Video tidak tersedia</p>
+          <p class="hint">Pastikan episode sudah tersedia</p>
+        </div>
+
+        <!-- v2.0: spinner kecil HANYA kalau ganti episode lama (>0,9 dtk);
+             video lama tetap tampil, tidak ada layar Loading penuh. -->
+        <div v-if="switchSlowShown" class="switch-spinner"></div>
+        <!-- v1.5: toast saat swipe mentok / pindah episode -->
+        <div v-if="swipeToast" class="swipe-toast">{{ swipeToast }}</div>
       </div>
 
-      <!-- v1.5: toast saat swipe mentok / pindah episode -->
-      <div v-if="swipeToast" class="swipe-toast">{{ swipeToast }}</div>
+      <!-- Video Info (overlay bawah video) -->
+      <div class="video-info" v-if="!loading">
+        <div class="video-info-row">
+          <div>
+            <h2 class="video-title">{{ title }}</h2>
+            <p class="video-meta" v-if="currentEpisode">Episode {{ currentEpisode }} / {{ totalEpisodes }}</p>
+          </div>
+          <button class="autoplay-toggle" :class="{ active: autoplayEnabled }" @click.stop="toggleAutoplay">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <path v-if="autoplayEnabled" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/>
+              <path v-else d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z"/>
+            </svg>
+            {{ autoplayEnabled ? 'Auto ON' : 'Auto OFF' }}
+          </button>
+        </div>
+        <!-- v1.5: navigasi episode tanpa kembali ke daftar -->
+        <div class="swipe-nav-row" v-if="chapters.length > 1">
+          <button class="swipe-nav-btn" :disabled="!hasPrevChapter" @click.stop="switchEpisode(-1)">‹ Sebelumnya</button>
+          <span class="swipe-hint">Geser ↑ ep berikut • ↓ ep sebelum</span>
+          <button class="swipe-nav-btn" :disabled="!hasNextChapter" @click.stop="switchEpisode(1)">Berikutnya ›</button>
+        </div>
+      </div>
     </div>
 
-    <!-- Video Info -->
-    <div class="video-info" v-if="!loading">
-      <div class="video-info-row">
-        <div>
-          <h2 class="video-title">{{ title }}</h2>
-          <p class="video-meta" v-if="currentEpisode">Episode {{ currentEpisode }} / {{ totalEpisodes }}</p>
-        </div>
-        <button class="autoplay-toggle" :class="{ active: autoplayEnabled }" @click="toggleAutoplay">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-            <path v-if="autoplayEnabled" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/>
-            <path v-else d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 14H9V8h2v8zm4 0h-2V8h2v8z"/>
-          </svg>
-          {{ autoplayEnabled ? 'Auto ON' : 'Auto OFF' }}
-        </button>
-      </div>
-      <!-- v1.5: navigasi episode tanpa kembali ke daftar -->
-      <div class="swipe-nav-row" v-if="chapters.length > 1">
-        <button class="swipe-nav-btn" :disabled="!hasPrevChapter" @click="goEpisode(-1)">‹ Sebelumnya</button>
-        <span class="swipe-hint">Geser ↑ ep berikut • ↓ ep sebelum</span>
-        <button class="swipe-nav-btn" :disabled="!hasNextChapter" @click="goEpisode(1)">Berikutnya ›</button>
-      </div>
-    </div>
-
-    <!-- Episode Selector -->
-    <section class="episode-section" v-if="chapters.length > 1">
+    <!-- v2.0: daftar episode sebagai bottom sheet (di luar feed-stage
+         supaya tidak ikut ter-slide dan bisa di-scroll sendiri). -->
+    <div v-if="sheetOpen" class="sheet-scrim" @click="sheetOpen = false"></div>
+    <section class="episode-sheet" :class="{ open: sheetOpen }" v-if="chapters.length > 1">
+      <div class="sheet-handle" @click="sheetOpen = false"></div>
       <h3>Pilih Episode ({{ chapters.length }})</h3>
       <div class="episode-grid">
         <button
@@ -103,7 +120,6 @@
         </button>
       </div>
     </section>
-
   </div>
 </template>
 
@@ -113,6 +129,7 @@ import { useRoute, useRouter } from 'vue-router';
 import {
   dramabox,
   goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
+  CapacitorHlsLoader,
 } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -146,18 +163,23 @@ const loading = ref(true);
 const error = ref('');
 const autoplayEnabled = ref(true); // Default ON
 const subtitleBlobUrl = ref('');
-const subtitleRawUrl = ref('');
+
+// v2.0: bottom sheet daftar episode.
+const sheetOpen = ref(false);
 
 // v1.9: NunoDrama/ShortMax HLS diputar lewat hls.js (MSE), BUKAN <video>
 // native. Bukti v1.8 gagal di HP (screenshot user 2026-12-08 23:36 WIB):
 // blob URL playlist m3u8 ke <video> native -> "Gagal memuat video.
 // Format tidak didukung." — WebView Android tidak bisa menebak HLS dari
 // blob URL (tanpa ekstensi .m3u8 / MIME salah). hls.js mem-parsing
-// manifest sendiri dan memutar lewat Media Source Extensions; manifest
-// blob (segmen sudah absolut, 200 tanpa Referer — terverifikasi v1.8)
-// dimuat lewat XHR hls.js. hls.js di-vendor ke public/hls.min.js (UMD,
-// window.Hls, v1.7.4) supaya tidak bergantung CDN dan tidak mengubah
-// package-lock (workflow memakai npm ci).
+// manifest sendiri dan memutar lewat Media Source Extensions.
+// v2.0: manifest + segmen dimuat lewat CapacitorHlsLoader (lihat api.js)
+// — loader default hls.js (XHR WebView) diblokir CORS karena playlist +
+// segmen Akamai TIDAK mengirim Access-Control-Allow-Origin (terverifikasi
+// live 2026-12-08: segmen 200 dari semua Referer, tapi tanpa ACAO).
+// Akibatnya manifest ter-parse + durasi tampil, tapi buffer tidak pernah
+// terisi -> video muter di 0:00 (laporan user 23:51 WIB). Loader native
+// (CapacitorHttp) tidak kena CORS dan bisa set Referer shorttv.live.
 const useHls = ref(false);
 let hlsInstance = null;
 let hlsLibPromise = null;
@@ -202,10 +224,18 @@ const initHls = async () => {
     return;
   }
   destroyHls();
-  const hls = new HlsLib();
+  // v2.0: loader CapacitorHttp (lihat api.js CapacitorHlsLoader).
+  const hls = new HlsLib({
+    loader: CapacitorHlsLoader,
+    fragLoadingMaxRetry: 3,
+    fragLoadingRetryDelay: 1000,
+    manifestLoadingMaxRetry: 3,
+    levelLoadingMaxRetry: 3,
+  });
   hlsInstance = hls;
   let retried = false;
   hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
+    resolveFirstFrame();
     videoEl.play().catch(() => {});
   });
   hls.on(HlsLib.Events.ERROR, (_event, data) => {
@@ -219,6 +249,7 @@ const initHls = async () => {
       try { hls.recoverMediaError(); return; } catch { /* lanjut ke error */ }
     }
     destroyHls();
+    resolveFirstFrame();
     error.value = 'Gagal memuat video. ' + (data.details || 'Format tidak didukung.');
   });
   hls.loadSource(myUrl);
@@ -247,13 +278,37 @@ const toggleAutoplay = () => {
   autoplayEnabled.value = !autoplayEnabled.value;
 };
 
-// v1.5: ganti episode dengan swipe vertikal di area video.
-// Konvensi aplikasi drama pendek: geser ke ATAS = episode berikutnya,
-// geser ke BAWAH = episode sebelumnya. Ambang 60px dan harus dominan
-// vertikal (|dy| > 1.5 * |dx|) supaya tidak bentrok dengan geser
-// horizontal (mis. seek bar) atau scroll halaman.
-const touchStartX = ref(0);
-const touchStartY = ref(0);
+// ------------------------------------------------------------------
+// v2.0 — feed ala TikTok: geser vertikal langsung pindah video.
+// ------------------------------------------------------------------
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stageHeight = () => (typeof window !== 'undefined' ? window.innerHeight : 800);
+const feedOffset = ref(0); // px, translateY feed-stage
+const feedTransition = ref('none');
+const stageStyle = computed(() => ({
+  transform: `translateY(${feedOffset.value}px)`,
+  transition: feedTransition.value,
+}));
+const switching = ref(false); // true selama animasi ganti episode
+const switchSlowShown = ref(false); // spinner kecil kalau ganti episode lama
+const dragStartX = ref(0);
+const dragStartY = ref(0);
+const dragging = ref(false);
+
+// Penunggu frame pertama episode baru (MANIFEST_PARSED / playing /
+// canplay) — slide-in menunggu ini atau timeout, supaya video yang
+// masuk sudah benar-benar jalan, bukan layar hitam.
+let firstFrameResolve = null;
+let firstFrameTimer = null;
+const waitFirstFrame = (timeoutMs = 2000) => new Promise((resolve) => {
+  firstFrameResolve = resolve;
+  firstFrameTimer = setTimeout(() => { firstFrameResolve = null; resolve(); }, timeoutMs);
+});
+const resolveFirstFrame = () => {
+  if (firstFrameTimer) { clearTimeout(firstFrameTimer); firstFrameTimer = null; }
+  if (firstFrameResolve) { const r = firstFrameResolve; firstFrameResolve = null; r(); }
+};
+
 const swipeToast = ref('');
 let swipeToastTimer = null;
 const showSwipeToast = (msg) => {
@@ -269,88 +324,281 @@ const chapterPos = () => {
 };
 const hasPrevChapter = computed(() => chapterPos() > 0);
 const hasNextChapter = computed(() => chapterPos() >= 0 && chapterPos() < chapters.value.length - 1);
-const goEpisode = (dir) => {
-  if (!chapters.value.length) return;
+
+// v2.0: ganti episode dengan animasi slide ala TikTok.
+// 1) stage meluncur keluar (video lama ikut keluar), 2) episode diganti
+// (silent: video lama tetap tampil sampai URL baru siap), 3) stage
+// masuk dari sisi berlawanan setelah frame pertama siap (atau timeout).
+const switchToChapterIndex = async (targetChapterIndex, dir) => {
+  if (switching.value || loading.value) return;
+  if (targetChapterIndex === currentChapterIndex.value) return;
+  if (targetChapterIndex < 0 || targetChapterIndex >= chapters.value.length) {
+    showSwipeToast(dir > 0 ? 'Sudah episode terakhir' : 'Sudah episode pertama');
+    return;
+  }
+  switching.value = true;
+  switchSlowShown.value = false;
+  const slowTimer = setTimeout(() => { switchSlowShown.value = true; }, 900);
+  try {
+    feedTransition.value = 'transform .22s ease-in';
+    feedOffset.value = dir > 0 ? -stageHeight() : stageHeight();
+    await sleep(230);
+    const waiter = waitFirstFrame(2000);
+    episodeParam.value = String(targetChapterIndex);
+    currentChapterIndex.value = targetChapterIndex;
+    currentEpisode.value = String(targetChapterIndex + 1);
+    trialCounted.value = false;
+    router.replace(`/watch/${source.value}/${id.value}/${targetChapterIndex}`);
+    showSwipeToast(`Episode ${targetChapterIndex + 1}`);
+    await loadVideo({ silent: true });
+    feedTransition.value = 'none';
+    feedOffset.value = dir > 0 ? stageHeight() : -stageHeight();
+    await nextTick();
+    await waiter;
+    feedTransition.value = 'transform .26s cubic-bezier(.2,.7,.3,1)';
+    feedOffset.value = 0;
+    await sleep(280);
+  } finally {
+    clearTimeout(slowTimer);
+    feedTransition.value = 'none';
+    feedOffset.value = 0;
+    switchSlowShown.value = false;
+    switching.value = false;
+  }
+};
+const switchEpisode = (dir) => {
   const target = chapters.value[chapterPos() + dir];
   if (!target) {
     showSwipeToast(dir > 0 ? 'Sudah episode terakhir' : 'Sudah episode pertama');
     return;
   }
-  const targetIdx = chapters.value.indexOf(target);
-  showSwipeToast(dir > 0 ? `Episode ${(target.chapterIndex ?? targetIdx) + 1}` : `Episode ${(target.chapterIndex ?? targetIdx) + 1}`);
-  selectChapter(target, targetIdx);
+  switchToChapterIndex(target.chapterIndex ?? chapters.value.indexOf(target), dir);
 };
-const onTouchStart = (e) => {
-  if (!videoUrl.value) return;
+// Geser mengikuti jari (drag-follow): stage menempel di jari, lepas di
+// atas ambang -> pindah episode; lepas di bawah ambang -> kembali.
+const onFeedTouchStart = (e) => {
+  if (switching.value || loading.value) return;
   const t = e.changedTouches?.[0];
   if (!t) return;
-  touchStartX.value = t.clientX;
-  touchStartY.value = t.clientY;
+  dragStartX.value = t.clientX;
+  dragStartY.value = t.clientY;
+  dragging.value = true;
 };
-const onTouchEnd = (e) => {
-  if (!videoUrl.value) return;
+const onFeedTouchMove = (e) => {
+  if (!dragging.value || switching.value || loading.value) return;
   const t = e.changedTouches?.[0];
   if (!t) return;
-  const dx = t.clientX - touchStartX.value;
-  const dy = t.clientY - touchStartY.value;
-  if (Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
-  if (dy < 0) goEpisode(1); // geser ke atas = episode berikutnya
-  else goEpisode(-1); // geser ke bawah = episode sebelumnya
+  const dy = t.clientY - dragStartY.value;
+  const dx = t.clientX - dragStartX.value;
+  if (Math.abs(dx) > Math.abs(dy) * 1.5) return; // geser horizontal — abaikan
+  const h = stageHeight();
+  feedTransition.value = 'none';
+  feedOffset.value = Math.max(-h, Math.min(h, dy));
+};
+const onFeedTouchEnd = (e) => {
+  if (!dragging.value) return;
+  dragging.value = false;
+  if (switching.value || loading.value) { feedOffset.value = 0; return; }
+  const t = e.changedTouches?.[0];
+  const dy = t ? t.clientY - dragStartY.value : feedOffset.value;
+  const h = stageHeight();
+  if (dy < -80 || dy < -h * 0.22) switchEpisode(1); // geser ke atas = berikut
+  else if (dy > 80 || dy > h * 0.22) switchEpisode(-1); // geser ke bawah = sebelum
+  else {
+    feedTransition.value = 'transform .2s ease-out';
+    feedOffset.value = 0;
+    setTimeout(() => { feedTransition.value = 'none'; }, 210);
+  }
 };
 
 const onVideoEnded = () => {
   if (!autoplayEnabled.value) return;
-  
-  const currentIdx = currentChapterIndex.value;
-  const nextIdx = currentIdx + 1;
-  
-  if (nextIdx < chapters.value.length) {
-    const nextChapter = chapters.value[nextIdx];
-    selectChapter(nextChapter, nextIdx);
-  }
+  switchEpisode(1);
 };
 
 const selectChapter = (ch, idx) => {
   const chapterIndex = ch.chapterIndex ?? idx;
-  currentChapterIndex.value = chapterIndex;
-  currentEpisode.value = String(chapterIndex + 1);
-  trialCounted.value = false; // Reset so new episode counts as new trial
-  router.replace(`/watch/${source.value}/${id.value}/${chapterIndex}`);
-  loadVideo();
-};
-
-const selectEpisode = (ep) => {
-  currentEpisode.value = String(ep);
-  trialCounted.value = false; // Reset so new episode counts as new trial
-  router.replace(`/watch/${source.value}/${id.value}/${ep}`);
-  loadVideo();
+  sheetOpen.value = false;
+  const dir = chapterIndex >= currentChapterIndex.value ? 1 : -1;
+  switchToChapterIndex(chapterIndex, dir);
 };
 
 const onVideoError = () => {
   if (useHls.value) return; // mode HLS: error ditangani handler hls.js
+  resolveFirstFrame();
   error.value = 'Gagal memuat video. Format tidak didukung.';
 };
 
 // v1.8: NunoDrama gagal -> coba judul yang sama langsung di ShortMax
 // (BookID = shortPlayId; rute ulang memuat ulang video lewat jalur
-// ShortMax yang sama — blob playlist v1.8 + hls.js v1.9 — jadi kalau
+// ShortMax yang sama — blob playlist v1.8 + hls.js v1.9/v2.0 — jadi kalau
 // NunoDrama gagal, tombol ini memutar lewat jalur yang sudah diperbaiki,
 // bukan mengulang cara yang sama persis).
-const tryShortMaxDirect = () => {
-  router.replace(`/watch/shortmax/${id.value}/${episodeParam.value}`);
+const tryShortMaxDirect = async () => {
+  await router.replace(`/watch/shortmax/${id.value}/${episodeParam.value}`);
   loadVideo();
 };
 
-const loadVideo = async () => {
-  loading.value = true;
+// ------------------------------------------------------------------
+// v2.0: cache detail per judul + preload episode berikut.
+// Dulu loadVideo fetch ulang detail SETIAP ganti episode (lambat) dan
+// selectChapter memanggil loadVideo 2x (sekali langsung dengan
+// episodeParam lama, sekali lagi lewat watcher rute) — itulah kenapa
+// ganti episode terasa berat. Sekarang: detail di-cache per judul,
+// episodeParam di-set SEBELUM router.replace (watcher tidak dobel),
+// URL episode berikut di-resolve di latar belakang setelah episode
+// sekarang jalan, jadi swipe berikutnya langsung punya URL.
+// ------------------------------------------------------------------
+let cachedTitle = null; // { key, title, chapters, total, extra }
+const urlCache = new Map(); // epIndex -> { url, useHls, subtitleUrl }
+
+const loadTitleData = async () => {
+  const key = source.value + ':' + id.value;
+  if (cachedTitle && cachedTitle.key === key) return cachedTitle;
+  const td = { key, title: '', chapters: [], total: 0, extra: {} };
+  switch (source.value) {
+    case 'dramabox': {
+      const res = await dramabox.detail(id.value);
+      const d = res?.data || res;
+      td.title = d?.bookName || d?.name || '';
+      td.total = d?.chapterCount || 0;
+      try {
+        const cr = await dramabox.chapters(id.value);
+        td.chapters = cr?.data?.chapterList || cr?.data?.chapters || [];
+      } catch {
+        td.chapters = Array.from({ length: td.total }, (_, i) => ({ chapterIndex: i }));
+      }
+      break;
+    }
+    case 'goodshort': {
+      const det = await goodshort.detail(id.value);
+      td.title = det?.bookName || det?.name || '';
+      const recs = await goodshort.chaptersAll(id.value);
+      td.total = recs.length;
+      td.chapters = recs.map((r, i) => ({ chapterIndex: i, title: r.chapterName || `Episode ${i + 1}`, locked: !r.m3u8Path }));
+      td.extra.recs = recs;
+      break;
+    }
+    case 'flickreels': {
+      const det = await flickreelsWeb.detail(id.value);
+      td.title = det?.title || '';
+      const eps = det?.episodes || [];
+      td.chapters = eps.map((e, i) => ({ chapterIndex: i, title: e.title, locked: e.locked }));
+      td.total = eps.length;
+      td.extra.eps = eps;
+      break;
+    }
+    case 'nunodrama':
+    case 'shortmax': {
+      const det = await shortmaxWeb.detail(id.value);
+      td.title = det?.shortPlayName || '';
+      const eps = det?.episodeList || [];
+      td.chapters = eps.map((e) => ({ chapterIndex: e.episodeNum - 1, title: `Episode ${e.episodeNum}`, locked: !e.encryptedVideoUrl }));
+      td.total = eps.length;
+      td.extra.eps = eps;
+      td.extra.lockBegin = det.lockBegin;
+      break;
+    }
+    case 'reelshort': {
+      const found = await reelshortWeb.search(id.value);
+      const hit = found.find((x) => x.slug === id.value) || found[0];
+      if (!hit) throw new Error('Drama ReelShort tidak ditemukan');
+      td.title = hit.title || '';
+      const { bookId: bid, episodes: eps } = await reelshortWeb.episodes(hit.slug, hit.bookId);
+      td.chapters = eps.map((e, i) => ({ chapterIndex: i, chapterId: e.chapterId, episode: e.episode }));
+      td.total = eps.length;
+      td.extra = { hit, bid, eps };
+      break;
+    }
+    case 'freereels': {
+      const det = await freereels.detail(id.value);
+      td.title = det?.title || '';
+      const eps = det?.episodes || [];
+      td.chapters = eps.map((e, i) => ({ chapterIndex: i, title: e.title }));
+      td.total = eps.length;
+      td.extra.det = det;
+      td.extra.eps = eps;
+      break;
+    }
+    default:
+      throw new Error('Sumber tidak didukung');
+  }
+  cachedTitle = td;
+  return td;
+};
+
+// URL video satu episode (dipakai episode sekarang + preload berikut).
+// v2.0: NunoDrama/ShortMax mengembalikan URL MENTAH m3u8 — hls.js +
+// CapacitorHlsLoader yang mengambilnya (Referer + tanpa CORS). Blob
+// playlist v1.8/v1.9 tidak dipakai lagi (native tidak bisa, dan loader
+// baru tidak butuh blob).
+const resolveVideoUrl = async (epIndex, td) => {
+  const epNumber = epIndex + 1;
+  switch (source.value) {
+    case 'dramabox': {
+      const res = await dramabox.watch(id.value, epIndex);
+      const vd = res?.data || res;
+      return { url: vd?.playUrl || vd?.videoUrl || vd?.url || '', useHls: false };
+    }
+    case 'goodshort': {
+      const rec = td.extra.recs?.[epIndex];
+      if (!rec) return { url: '', useHls: false, error: 'Episode tidak ditemukan' };
+      if (!rec.m3u8Path) return { url: '', useHls: false, error: `Episode ${epNumber} terkunci di server GoodShort (berbayar). Gratis hanya episode awal.` };
+      return { url: rec.m3u8Path, useHls: false };
+    }
+    case 'flickreels': {
+      const eps = td.extra.eps || [];
+      if (eps[epIndex]?.locked) return { url: '', useHls: false, error: `Episode ${epNumber} terkunci di server FlickReels (berbayar).` };
+      const url = await flickreelsWeb.stream(id.value, epNumber);
+      return { url, useHls: false };
+    }
+    case 'nunodrama':
+    case 'shortmax': {
+      const eps = td.extra.eps || [];
+      const ep = eps[epIndex];
+      if (!ep) return { url: '', useHls: false, error: 'Episode tidak ditemukan' };
+      const rawUrl = shortmaxWeb.videoUrlFromEpisode(ep);
+      if (!rawUrl) return { url: '', useHls: false, error: `Episode ${epNumber} terkunci di server ShortMax (berbayar). Gratis episode 1–${td.extra.lockBegin || '?'}.` };
+      return { url: rawUrl, useHls: true };
+    }
+    case 'reelshort': {
+      const { hit, bid, eps } = td.extra;
+      const ep = eps[epIndex];
+      if (!ep) return { url: '', useHls: false, error: 'Episode tidak ditemukan' };
+      const url = await reelshortWeb.video(hit.slug, bid, ep.episode, ep.chapterId);
+      return { url, useHls: false };
+    }
+    case 'freereels': {
+      const eps = td.extra.eps || [];
+      const ep = eps[epIndex];
+      if (!ep?.videoUrl) return { url: '', useHls: false, error: 'Video episode ini tidak tersedia (mungkin terkunci).' };
+      return { url: ep.videoUrl, useHls: false, subtitleUrl: td.extra.det?.subtitleUrl || '' };
+    }
+    default:
+      return { url: '', useHls: false, error: 'Sumber tidak didukung' };
+  }
+};
+
+// Resolve URL episode di latar belakang (tidak throw) supaya swipe
+// berikutnya langsung punya URL. Untuk ShortMax/NunoDrama ini sinkron
+// dari detail yang sudah di-cache (tanpa network sama sekali).
+const preloadEpisode = (epIndex) => {
+  if (!cachedTitle || urlCache.has(epIndex)) return;
+  if (epIndex < 0 || epIndex >= (cachedTitle.total || 0)) return;
+  resolveVideoUrl(epIndex, cachedTitle)
+    .then((r) => { if (r && r.url && !r.error) urlCache.set(epIndex, r); })
+    .catch(() => { /* preload gagal diam-diam; ganti episode tetap fetch ulang */ });
+};
+
+const loadVideo = async ({ silent = false } = {}) => {
+  if (!silent) {
+    loading.value = true;
+    destroyHls();
+    useHls.value = false;
+    videoUrl.value = '';
+    subtitleBlobUrl.value = '';
+  }
   error.value = '';
-  // v1.9: hancurkan instance hls.js sebelumnya sebelum ganti video.
-  destroyHls();
-  useHls.value = false;
-  // v1.8: bebaskan blob URL playlist sebelumnya (ShortMax/NunoDrama).
-  if (videoUrl.value && videoUrl.value.startsWith('blob:')) URL.revokeObjectURL(videoUrl.value);
-  videoUrl.value = '';
-  subtitleBlobUrl.value = '';
   isLocked.value = false;
 
   // Check subscription for drama (not anime)
@@ -366,124 +614,46 @@ const loadVideo = async () => {
   currentEpisode.value = String(epNumber); // Display as 1-based
 
   try {
-    let res, videoData, chapterRes;
-    
-    switch (source.value) {
-      case 'dramabox':
-        // Get drama info first
-        res = await dramabox.detail(id.value);
-        const dramaData = res?.data || res;
-        title.value = dramaData?.bookName || dramaData?.name || '';
-        totalEpisodes.value = dramaData?.chapterCount || 0;
-        
-        // Get chapters list
-        try {
-          chapterRes = await dramabox.chapters(id.value);
-          chapters.value = chapterRes?.data?.chapterList || chapterRes?.data?.chapters || [];
-        } catch (e) {
-          // Generate chapters if API fails
-          chapters.value = Array.from({ length: totalEpisodes.value }, (_, i) => ({ chapterIndex: i }));
-        }
-        
-        // Get video URL using 0-based index
-        res = await dramabox.watch(id.value, epIndex);
-        videoData = res?.data || res;
-        videoUrl.value = videoData?.playUrl || videoData?.videoUrl || videoData?.url || '';
-        break;
-        
-      case 'goodshort': {
-        const det = await goodshort.detail(id.value);
-        title.value = det?.bookName || det?.name || '';
-        const recs = await goodshort.chaptersAll(id.value);
-        totalEpisodes.value = recs.length;
-        chapters.value = recs.map((r, i) => ({ chapterIndex: i, title: r.chapterName || `Episode ${i + 1}`, locked: !r.m3u8Path }));
-        const rec = recs[epIndex];
-        if (!rec) { error.value = 'Episode tidak ditemukan'; break; }
-        if (!rec.m3u8Path) { error.value = `Episode ${epNumber} terkunci di server GoodShort (berbayar). Gratis hanya episode awal.`; break; }
-        videoUrl.value = rec.m3u8Path;
-        break;
-      }
+    const td = await loadTitleData();
+    title.value = td.title;
+    chapters.value = td.chapters;
+    totalEpisodes.value = td.total;
 
-      case 'flickreels': {
-        const det = await flickreelsWeb.detail(id.value);
-        title.value = det?.title || '';
-        const eps = det?.episodes || [];
-        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: e.title, locked: e.locked }));
-        totalEpisodes.value = eps.length;
-        if (eps[epIndex]?.locked) { error.value = `Episode ${epNumber} terkunci di server FlickReels (berbayar).`; break; }
-        videoUrl.value = await flickreelsWeb.stream(id.value, epNumber);
-        break;
-      }
-
-      // v1.6: NunoDrama = ShortMax (BookID = shortPlayId) — logika sama.
-      // v1.8: playlist ShortMax digate Referer Akamai (403 tanpa Referer
-      // shorttv.live) — <video> native tidak bisa mengirimnya, jadi
-      // ambil playlist via CapacitorHttp + blob URL (videoBlobUrl).
-      // Segmen .ts tidak digate, pemutar native bisa mengambilnya.
-      // v1.9: blob playlist ke <video> native TETAP gagal di HP
-      // ("Format tidak didukung" — screenshot user 23:36 WIB), jadi
-      // video HLS ini diputar lewat hls.js (useHls, lihat initHls).
-      case 'nunodrama':
-      case 'shortmax': {
-        const det = await shortmaxWeb.detail(id.value);
-        title.value = det?.shortPlayName || '';
-        const eps = det?.episodeList || [];
-        chapters.value = eps.map((e) => ({ chapterIndex: e.episodeNum - 1, title: `Episode ${e.episodeNum}`, locked: !e.encryptedVideoUrl }));
-        totalEpisodes.value = eps.length;
-        const ep = eps[epIndex];
-        if (!ep) { error.value = 'Episode tidak ditemukan'; break; }
-        const rawUrl = shortmaxWeb.videoUrlFromEpisode(ep);
-        if (!rawUrl) { error.value = `Episode ${epNumber} terkunci di server ShortMax (berbayar). Gratis episode 1–${det.lockBegin || '?'}.`; break; }
-        videoUrl.value = await shortmaxWeb.videoBlobUrl(rawUrl);
-        useHls.value = true;
-        break;
-      }
-
-      case 'reelshort': {
-        const found = await reelshortWeb.search(id.value);
-        const hit = found.find((x) => x.slug === id.value) || found[0];
-        if (!hit) { error.value = 'Drama ReelShort tidak ditemukan'; break; }
-        title.value = hit.title || '';
-        const { bookId: bid, episodes: eps } = await reelshortWeb.episodes(hit.slug, hit.bookId);
-        chapters.value = eps.map((e, i) => ({ chapterIndex: i, chapterId: e.chapterId, episode: e.episode }));
-        totalEpisodes.value = eps.length;
-        const ep = eps[epIndex];
-        if (!ep) { error.value = 'Episode tidak ditemukan'; break; }
-        videoUrl.value = await reelshortWeb.video(hit.slug, bid, ep.episode, ep.chapterId);
-        break;
-      }
-
-      case 'freereels': {
-        const det = await freereels.detail(id.value);
-        title.value = det?.title || '';
-        const eps = det?.episodes || [];
-        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: e.title }));
-        totalEpisodes.value = eps.length;
-        const ep = eps[epIndex];
-        if (!ep?.videoUrl) { error.value = 'Video episode ini tidak tersedia (mungkin terkunci).'; break; }
-        videoUrl.value = ep.videoUrl;
-        if (det.subtitleUrl) await loadSubtitle(det.subtitleUrl);
-        break;
-      }
-
-      default:
-        error.value = 'Sumber tidak didukung';
+    let resolved = urlCache.get(epIndex);
+    if (!resolved) resolved = await resolveVideoUrl(epIndex, td);
+    if (resolved.error) {
+      error.value = resolved.error;
+      resolveFirstFrame();
+      return;
     }
-    
-    if (!videoUrl.value) {
+    if (!resolved.url) {
       error.value = 'Video URL tidak ditemukan';
-    } else if (source.value !== 'anime' && !isSubscribed.value && !trialCounted.value) {
+      resolveFirstFrame();
+      return;
+    }
+    // v2.0 (silent switch): pemutar lama baru dihancurkan SETELAH URL
+    // baru siap — video lama tetap tampil sampai detik terakhir.
+    if (silent) {
+      destroyHls();
+      useHls.value = false;
+    }
+    if (resolved.subtitleUrl) await loadSubtitle(resolved.subtitleUrl);
+    videoUrl.value = resolved.url;
+    useHls.value = !!resolved.useHls;
+    if (source.value !== 'anime' && !isSubscribed.value && !trialCounted.value) {
       // Increment trial count on successful video load
       await incrementDramaTrial();
       trialCounted.value = true;
     }
-    
+    // v2.0: preload episode berikut supaya swipe langsung jalan.
+    preloadEpisode(epIndex + 1);
   } catch (e) {
     error.value = 'Gagal memuat video. ' + (e.message || '');
+    resolveFirstFrame();
     console.error(e);
   } finally {
     loading.value = false;
-    // v1.9: HLS (NunoDrama/ShortMax) diputar lewat hls.js setelah
+    // v2.0: HLS (NunoDrama/ShortMax) diputar lewat hls.js setelah
     // <video> ter-render; sumber lain tetap <video> native.
     if (useHls.value && videoUrl.value && !error.value) {
       await nextTick();
@@ -492,13 +662,22 @@ const loadVideo = async () => {
   }
 };
 
-onMounted(loadVideo);
+onMounted(() => {
+  // v2.0: feed mode = layar penuh tanpa navbar bawah.
+  document.body.classList.add('feed-mode');
+  loadVideo();
+});
 
 onUnmounted(() => {
+  document.body.classList.remove('feed-mode');
   destroyHls();
   if (videoUrl.value && videoUrl.value.startsWith('blob:')) URL.revokeObjectURL(videoUrl.value);
 });
 
+// v2.0: episodeParam di-set SEBELUM router.replace di switchToChapterIndex,
+// jadi watcher ini tidak memicu loadVideo kedua (dulu: selectChapter
+// memanggil loadVideo langsung dengan episodeParam LAMA, lalu watcher
+// memanggilnya lagi — 2x network per ganti episode).
 watch(() => route.params.episode, (newEp) => {
   if (newEp && newEp !== episodeParam.value) {
     episodeParam.value = newEp;
@@ -514,6 +693,23 @@ watch(() => route.params.episode, (newEp) => {
   padding-bottom: calc(var(--navbar-height) + var(--space-xl) + 20px);
 }
 
+/* v2.0: feed mode ala TikTok — layar penuh, tanpa scroll halaman. */
+.watch-page.feed-mode {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.feed-stage {
+  position: relative;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  will-change: transform;
+}
+
 .watch-header {
   display: flex;
   align-items: center;
@@ -521,6 +717,16 @@ watch(() => route.params.episode, (newEp) => {
   padding: var(--space-md);
   padding-top: calc(var(--space-md) + env(safe-area-inset-top, 0));
   background: var(--bg-primary);
+}
+
+.feed-mode .watch-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
+  padding-bottom: var(--space-xl);
 }
 
 .back-btn {
@@ -535,6 +741,17 @@ watch(() => route.params.episode, (newEp) => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 1;
+}
+
+.episode-open-btn {
+  color: white;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  padding: var(--space-xs) var(--space-sm);
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: var(--radius-md);
+  white-space: nowrap;
 }
 
 .player-container {
@@ -550,7 +767,18 @@ watch(() => route.params.episode, (newEp) => {
   touch-action: pan-x;
 }
 
-/* v1.5: toast kecil di atas video saat pindah/mentok episode */
+.feed-mode .player-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  /* v2.0: seluruh gesture vertikal ditangani feed-stage (drag-follow);
+     browser tidak boleh ikut scroll. */
+  touch-action: none;
+}
+
+/* v2.0: toast kecil di atas video saat pindah/mentok episode */
 .swipe-toast {
   position: absolute;
   left: 50%;
@@ -565,6 +793,25 @@ watch(() => route.params.episode, (newEp) => {
   pointer-events: none;
   white-space: nowrap;
   z-index: 5;
+}
+
+/* v2.0: spinner kecil saat ganti episode lama — bukan layar Loading. */
+.switch-spinner {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 36px;
+  height: 36px;
+  border: 3px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: switch-spin 0.8s linear infinite;
+  pointer-events: none;
+  z-index: 5;
+}
+@keyframes switch-spin {
+  to { transform: translate(-50%, -50%) rotate(360deg); }
 }
 
 .swipe-nav-row {
@@ -599,6 +846,7 @@ watch(() => route.params.episode, (newEp) => {
   width: 100%;
   height: 100%;
   background: #000;
+  object-fit: contain;
 }
 
 .no-video {
@@ -629,6 +877,16 @@ watch(() => route.params.episode, (newEp) => {
 .video-info {
   padding: var(--space-md);
   background: var(--bg-primary);
+}
+
+.feed-mode .video-info {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.65), rgba(0, 0, 0, 0));
+  padding-bottom: calc(var(--space-md) + env(safe-area-inset-bottom, 0));
 }
 
 .video-info-row {
@@ -669,14 +927,44 @@ watch(() => route.params.episode, (newEp) => {
   color: white;
 }
 
-.episode-section,
-.reso-section {
-  padding: var(--space-md);
-  background: var(--bg-primary);
+/* v2.0: daftar episode sebagai bottom sheet. */
+.sheet-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 49;
 }
 
-.episode-section h3,
-.reso-section h3 {
+.episode-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  max-height: 62vh;
+  max-height: 62dvh;
+  overflow-y: auto;
+  background: var(--bg-primary);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding: var(--space-sm) var(--space-md) calc(var(--space-md) + env(safe-area-inset-bottom, 0));
+  transform: translateY(105%);
+  transition: transform 0.28s ease;
+}
+
+.episode-sheet.open {
+  transform: translateY(0);
+}
+
+.sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--text-secondary);
+  margin: var(--space-xs) auto var(--space-md);
+  opacity: 0.6;
+}
+
+.episode-sheet h3 {
   font-size: var(--font-size-base);
   font-weight: 600;
   margin-bottom: var(--space-sm);
@@ -702,24 +990,6 @@ watch(() => route.params.episode, (newEp) => {
 }
 
 .episode-btn.active {
-  background: var(--accent);
-  color: white;
-}
-
-.reso-tabs {
-  display: flex;
-  gap: var(--space-sm);
-}
-
-.reso-btn {
-  padding: var(--space-sm) var(--space-md);
-  background: var(--bg-card);
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.reso-btn.active {
   background: var(--accent);
   color: white;
 }
@@ -771,8 +1041,11 @@ watch(() => route.params.episode, (newEp) => {
 }
 </style>
 
-
-
-
-
-
+<!-- v2.0: feed mode menyembunyikan navbar bawah (TikTok: layar penuh
+     tanpa tab bar). Class body dipasang/dilepas di onMounted/onUnmounted.
+     Blok ini TIDAK scoped supaya mencapai komponen Navbar di App.vue. -->
+<style>
+body.feed-mode .navbar {
+  display: none !important;
+}
+</style>
