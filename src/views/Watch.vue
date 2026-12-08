@@ -36,6 +36,7 @@
           <ErrorState :message="error" @retry="loadVideo" />
           <button v-if="source === 'nunodrama'" class="fallback-btn" @click="tryShortMaxDirect">Coba di ShortMax</button>
           <button v-if="(source === 'nunodrama' || source === 'shortmax') && !epLocked" class="fallback-btn nuno-btn" @click="openNunoPlayer">▶ Putar di NunoDrama</button>
+          <button v-if="source !== 'anime'" class="fallback-btn nuno-btn" @click="openDramafrenFull">▶ Tonton Full di DramaFren</button>
         </template>
 
         <!-- Locked Content -->
@@ -149,6 +150,7 @@ import {
   goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
   CapacitorHlsLoader,
   nunoWatchUrl,
+  dramafrenSearchUrl,
 } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -560,9 +562,27 @@ const openNunoPlayer = async () => {
       episode: epNumber,
       total: Number(totalEpisodes.value || 0),
       title: title.value || '',
+      urlTemplate: 'https://nunodrama.my.id/watch/05/{id}?ep={ep}',
     });
     return;
   } catch (e) { /* lanjut ke fallback v2.2 */ }
+  try { await Browser.open({ url }); }
+  catch { window.open(url, '_blank'); }
+};
+
+// v2.3: episode terkunci di API resmi (GoodShort dkk. — gratis hanya ~9-11
+// episode awal) -> tonton full di DramaFren: situs gratis yang menyajikan
+// judul yang sama (edisi Bahasa Indonesia) full episode tanpa koin.
+// Dibuka di WebView dalam aplikasi (tanpa pola episode: pilih serial di
+// halaman cari situs, lalu tekan putar — pemutar resmi situs yang memutar).
+// Aplikasi TIDAK membuka kunci / TIDAK mendekripsi apa pun. Kalau plugin
+// gagal, fallback ke Browser.open (v2.2), lalu window.open.
+const openDramafrenFull = async () => {
+  const url = dramafrenSearchUrl(title.value || '');
+  try {
+    await InAppWebView.open({ url, id: '', episode: 1, total: 0, title: title.value || '', urlTemplate: '' });
+    return;
+  } catch (e) { /* lanjut ke fallback */ }
   try { await Browser.open({ url }); }
   catch { window.open(url, '_blank'); }
 };
