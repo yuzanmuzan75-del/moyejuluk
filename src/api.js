@@ -621,6 +621,130 @@ export const shortmaxWeb = {
 };
 
 // ============================================================
+// v2.0 — hls.js custom loader lewat CapacitorHttp (native).
+// AKAR MASALAH v1.9 (TERBUKTI live 2026-12-08): playlist + segmen
+// .ts Akamai TIDAK mengirim header Access-Control-Allow-Origin.
+// hls.js memuat manifest lewat CapacitorHttp (native, tanpa CORS)
+// sehingga manifest ter-parse + durasi tampil, TAPI segmen diambil
+// lewat XHR default hls.js dari WebView (origin https://localhost/)
+// -> diblokir CORS -> buffer tidak pernah terisi -> video muter di
+// 0:00 selamanya. Node/curl tidak menegakkan CORS, makanya semua tes
+// VM v1.8/v1.9 lolos padahal di HP gagal.
+// Perbaikan: SEMUA request HLS (manifest, level, segmen, key) lewat
+// loader ini -> CapacitorHttp (native OkHttp, tanpa CORS, bisa set
+// Referer shorttv.live untuk playlist). LoadStats mengikuti bentuk
+// yang dipakai hls.js 1.7.4 (aborted/loaded/total/retry/chunkCount/
+// bwEstimate + loading/parsing/buffering) dan instance mengekspos
+// properti .stats seperti loader bawaan.
+// ============================================================
+const HLS_REFERER = 'https://www.shorttv.live/';
+function hlsHeaders(url) {
+    const h = { 'User-Agent': UA_DESK };
+    if (String(url || '').includes('shorttv.live')) h.Referer = HLS_REFERER;
+    return h;
+}
+export async function httpBytes(url, { headers = {} } = {}) {
+    try {
+        const res = await CapacitorHttp.request({
+            url, method: 'GET', headers,
+            responseType: 'arraybuffer', connectTimeout: 15000, readTimeout: 25000,
+        });
+        if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+        const d = res.data;
+        if (typeof d === 'string') { // native: base64
+            const bin = atob(d);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return { bytes: bytes.buffer, status: res.status };
+        }
+        if (d instanceof ArrayBuffer) return { bytes: d, status: res.status };
+        if (d && d.byteLength !== undefined) return { bytes: d.buffer || d, status: res.status };
+        throw new Error('format bytes tidak dikenal');
+    } catch (e) {
+        const r = await fetch(url, { headers });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return { bytes: await r.arrayBuffer(), status: r.status };
+    }
+}
+function newLoadStats() {
+    return {
+        aborted: false, loaded: 0, total: 0, retry: 0, chunkCount: 0, bwEstimate: 0,
+        loading: { start: 0, first: 0, end: 0 },
+        parsing: { start: 0, end: 0 },
+        buffering: { start: 0, first: 0, end: 0 },
+    };
+}
+export class CapacitorHlsLoader {
+    constructor(config) {
+        this.config = config || {};
+        this.stats = newLoadStats();
+        this.aborted = false;
+        this.destroyed = false;
+        this._timer = null;
+    }
+    load(context, config, callbacks) {
+        const stats = this.stats = newLoadStats();
+        stats.loading.start = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        const cfg = config || this.config || {};
+        const timeoutMs = cfg.timeout || cfg.fragLoadingTimeOut || cfg.manifestLoadingTimeOut || cfg.levelLoadingTimeOut || 20000;
+        const url = context.url;
+        const isText = context.responseType === 'text' || context.responseType === 'json';
+        const headers = hlsHeaders(url);
+        if (typeof context.rangeStart === 'number' && typeof context.rangeEnd === 'number' && context.rangeEnd > context.rangeStart) {
+            headers.Range = 'bytes=' + context.rangeStart + '-' + context.rangeEnd;
+        } else if (typeof context.rangeStart === 'number' && context.rangeStart > 0) {
+            headers.Range = 'bytes=' + context.rangeStart + '-';
+        }
+        let done = false;
+        const finish = (fn) => {
+            if (done) return;
+            done = true;
+            if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+            try { fn(); } catch { /* abaikan */ }
+        };
+        this._timer = setTimeout(() => {
+            if (done) return;
+            this.aborted = true;
+            stats.aborted = true;
+            finish(() => { try { callbacks.onTimeout(stats, context, null); } catch { /* abaikan */ } });
+        }, timeoutMs);
+        (async () => {
+            try {
+                let data;
+                if (isText) {
+                    data = await httpText(url, { headers });
+                } else {
+                    const r = await httpBytes(url, { headers });
+                    data = r.bytes;
+                }
+                if (this.aborted || this.destroyed || done) return;
+                stats.loading.first = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+                stats.loading.end = stats.loading.first;
+                stats.loaded = isText ? data.length : data.byteLength;
+                stats.total = stats.loaded;
+                finish(() => {
+                    try { if (callbacks.onProgress) callbacks.onProgress(stats, context, data, null); } catch { /* abaikan */ }
+                    callbacks.onSuccess({ url, data }, stats, context, null);
+                });
+            } catch (e) {
+                if (this.aborted || this.destroyed || done) return;
+                const code = Number((String(e.message || '').match(/HTTP (\d+)/) || [])[1] || 0);
+                stats.loading.end = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+                finish(() => callbacks.onError({ code, text: e.message || 'network error' }, context, null, stats));
+            }
+        })();
+    }
+    abort() {
+        this.aborted = true;
+        if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+    }
+    destroy() {
+        this.destroyed = true;
+        this.abort();
+    }
+}
+
+// ============================================================
 // DRAMA — NunoDrama (nunodrama.my.id), platform ShortMax, sub/dub Indo
 // Situs mirror ShortMax berbahasa Indonesia ("Nonton ShortMax Sub Indo
 // Gratis"), HULU GRATIS langsung — tanpa key, tanpa login.
@@ -1876,6 +2000,7 @@ export default {
     prefetchPages, DRAMA_SOURCES,
     anime, oploverz, anichin, komik, komikku, komikindo, KOMIK_SOURCES,
 };
+
 
 
 
