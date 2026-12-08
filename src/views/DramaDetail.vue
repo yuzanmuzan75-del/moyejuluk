@@ -35,7 +35,7 @@
         <div class="hero-info">
           <h2 class="hero-title">{{ title }}</h2>
           <p v-if="episodeCount" class="hero-meta">
-            {{ episodeCount }} Episode
+            {{ episodeCount }} Episode • {{ platformName }} • NunoDrama
           </p>
           <div v-if="tags.length > 0" class="hero-tags">
             <span v-for="tag in tags.slice(0, 3)" :key="tag" class="tag">{{ tag }}</span>
@@ -83,13 +83,16 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
-import { dramafren } from '../api';
+import { nunodrama, nunoPlatformName } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
 const route = useRoute();
 const source = computed(() => route.params.source);
 const id = computed(() => route.params.id);
+// v2.5: platform NunoDrama dari query (?p=05, default ShortMax).
+const platform = computed(() => route.query.p || '05');
+const platformName = computed(() => nunoPlatformName(platform.value));
 
 const data = ref(null);
 const episodes = ref([]);
@@ -128,9 +131,9 @@ const getEpNumber = (ep, idx) => {
   return (typeof index === 'number' ? index : idx) + 1;
 };
 const getWatchUrl = (ep, idx) => {
-  if (!ep) return `/watch/${source.value}/${id.value}/0`;
+  if (!ep) return `/watch/${source.value}/${id.value}/0?p=${platform.value}`;
   const chapterIndex = ep.chapterIndex ?? ep.index ?? idx;
-  return `/watch/${source.value}/${id.value}/${chapterIndex}`;
+  return `/watch/${source.value}/${id.value}/${chapterIndex}?p=${platform.value}`;
 };
 
 const loadData = async () => {
@@ -140,20 +143,21 @@ const loadData = async () => {
   episodes.value = [];
 
   try {
-    // v2.4: SATU-SATUNYA sumber drama = DramaFren. Semua episode full
-    // & gratis — tidak ada episode terkunci, tidak ada lockNote.
-    if (source.value !== 'dramafren') throw new Error('Sumber tidak dikenali');
-    const det = await dramafren.detail(id.value);
+    // v2.5: SATU-SATUNYA sumber drama = NunoDrama. Detail dari situs
+    // (sub/dub Indonesia); SEMUA episode yang terdaftar bisa diputar
+    // gratis di pemutar resmi situs — tidak ada episode terkunci di sini.
+    if (source.value !== 'nunodrama') throw new Error('Sumber tidak dikenali');
+    const det = await nunodrama.detail(platform.value, id.value);
     data.value = {
       title: det.title,
       cover: det.cover,
       synopsis: det.synopsis,
-      genres: det.genres,
-      totalEpisodes: det.totalEpisodes,
+      genres: det.genres || [],
+      totalEpisodes: det.chapterCount || (det.episodes || []).length,
     };
-    episodes.value = (det.playlist || []).map((e, idx) => ({
-      chapterId: e.id, chapterIndex: idx,
-      title: e.name || `Episode ${idx + 1}`,
+    episodes.value = (det.episodes || []).map((e, idx) => ({
+      chapterId: e.chapterId || e.id, chapterIndex: e.chapterIndex ?? idx,
+      title: e.title || `Episode ${idx + 1}`,
     }));
   } catch (e) {
     error.value = 'Gagal memuat detail: ' + (e.message || 'coba lagi.');
