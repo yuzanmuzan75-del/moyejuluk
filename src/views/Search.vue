@@ -35,6 +35,19 @@
       </button>
     </div>
 
+    <!-- Source Sub-tabs (drama / komik) -->
+    <div v-if="activeTab !== 'anime'" class="sub-tabs">
+      <button
+        v-for="s in sourceTabs"
+        :key="s.id"
+        class="sub-tab-btn"
+        :class="{ active: activeSource === s.id }"
+        @click="activeSource = s.id; if (query) doSearch()"
+      >
+        {{ s.label }}
+      </button>
+    </div>
+
     <!-- Results -->
     <div class="content-container">
       <div v-if="!hasSearched" class="placeholder">
@@ -47,8 +60,8 @@
           v-for="item in results"
           :key="getItemId(item)"
           :to="getItemLink(item)"
-          :poster="item.cover || item.coverUrl || item.poster || item.image"
-          :title="item.name || item.title"
+          :poster="item.cover || item.coverUrl || item.poster || item.image || item.thumbnail"
+          :title="item.title || item.name || item.bookName"
           :episode="item.episode || item.episodeCount"
           :badge="item.type || item.status"
         />
@@ -61,8 +74,8 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
-import { dramabox, anime, komik } from '../api';
+import { ref, computed, watch, onMounted } from 'vue';
+import { anime, komik, goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels, apishort, dramabosLive, dramaapi, settings } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -72,6 +85,23 @@ const tabs = [
   { id: 'anime', label: 'Anime' },
   { id: 'komik', label: 'Komik' },
 ];
+
+const dramaSources = [
+  { id: 'goodshort', label: 'GoodShort' },
+  { id: 'flickreels', label: 'FlickReels' },
+  { id: 'shortmax', label: 'ShortMax' },
+  { id: 'reelshort', label: 'ReelShort' },
+  { id: 'freereels', label: 'FreeReels' },
+  { id: 'apishort', label: 'APIShort 🔑' },
+  { id: 'dramabos', label: 'DramaBos 🔑' },
+  { id: 'dramaapi', label: 'DramaAPI 🔑' },
+];
+const komikSources = [
+  { id: 'komikku', label: 'Komikku ★' },
+  { id: 'zerone', label: 'ZeroneWatch' },
+];
+const activeSource = ref('goodshort');
+const sourceTabs = computed(() => activeTab.value === 'drama' ? dramaSources : activeTab.value === 'komik' ? komikSources : []);
 
 const searchInput = ref(null);
 const query = ref('');
@@ -87,18 +117,24 @@ const getItemId = (item) => {
 
 const getItemLink = (item) => {
   switch (activeTab.value) {
-    case 'drama':
-      const dramaId = item.id || item.bookId || item.urlId || item.slug;
-      return `/drama/dramabox/${encodeURIComponent(dramaId)}`;
+    case 'drama': {
+      const dramaId = item.id || item.bookId || item.playletId || item.urlId || item.slug;
+      const poster = encodeURIComponent(item.cover || item.poster || item.image || '');
+      return `/drama/${activeSource.value}/${encodeURIComponent(dramaId)}?poster=${poster}`;
+    }
     case 'anime':
       return `/anime/${encodeURIComponent(item.animeId)}`;
-    case 'komik':
-      const komikId = item.manga_id || item.id || item.slug;
-      return `/komik/${encodeURIComponent(komikId)}`;
+    case 'komik': {
+      const komikId = item.slug || item.manga_id || item.id;
+      return `/komik/${encodeURIComponent(komikId)}?s=${activeSource.value}`;
+    }
     default:
       return '/';
   }
 };
+
+// Reset source sub-tab when the category changes
+watch(activeTab, (v) => { activeSource.value = v === 'drama' ? 'goodshort' : v === 'komik' ? 'komikku' : activeSource.value; });
 
 const doSearch = async () => {
   if (!query.value.trim()) return;
@@ -112,23 +148,31 @@ const doSearch = async () => {
     let res;
     switch (activeTab.value) {
       case 'drama':
-        res = await dramabox.search(query.value);
+        switch (activeSource.value) {
+          case 'goodshort': res = await goodshort.search(query.value); break;
+          case 'flickreels': res = await flickreelsWeb.search(query.value); break;
+          case 'shortmax': res = await shortmaxWeb.search(query.value); break;
+          case 'reelshort': res = await reelshortWeb.search(query.value); break;
+          case 'freereels': res = await freereels.search(query.value); break;
+          case 'apishort': res = await apishort.search(query.value); break;
+          case 'dramabos': res = await dramabosLive.search(query.value); break;
+          case 'dramaapi': res = await dramaapi.search(query.value); break;
+          default: res = [];
+        }
         break;
       case 'anime':
         res = await anime.search(query.value);
         break;
       case 'komik':
-        res = await komik.search(query.value);
+        res = await komik.search(activeSource.value, query.value);
         break;
     }
     // Handle different API response structures
     let data;
     if (activeTab.value === 'anime') {
       data = res?.data?.animeList || res?.data || [];
-    } else if (activeTab.value === 'drama') {
-      data = res?.data?.list || res?.data || res?.list || res || [];
     } else {
-      data = res?.data || res || [];
+      data = res?.data?.list || res?.data || res?.list || res || [];
     }
     results.value = Array.isArray(data) ? data : [];
     console.log('Search results:', results.value);
@@ -207,6 +251,18 @@ onMounted(() => {
   color: white;
 }
 
+.sub-tabs {
+  display: flex; gap: var(--space-xs); padding: 0 var(--space-md);
+  margin-bottom: var(--space-md); overflow-x: auto; scrollbar-width: none;
+}
+.sub-tabs::-webkit-scrollbar { display: none; }
+.sub-tab-btn {
+  flex-shrink: 0; padding: 4px 10px; background: var(--bg-card);
+  border-radius: 999px; color: var(--text-secondary);
+  font-size: var(--font-size-xs); font-weight: 500; white-space: nowrap;
+}
+.sub-tab-btn.active { background: var(--accent); color: white; }
+
 .content-container {
   padding: 0 var(--space-md);
 }
@@ -224,3 +280,4 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 </style>
+
