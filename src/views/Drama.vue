@@ -33,25 +33,11 @@
       <button v-for="s in frSubs" :key="s.id" class="sub-tab-btn" :class="{ active: frSub === s.id }" @click="setFrSub(s.id)">{{ s.label }}</button>
     </div>
 
-    <!-- API Key Settings -->
-    <details class="key-settings">
-      <summary>Pengaturan Key Gratis (APIShort / DramaBos / DramaAPI)</summary>
-      <p class="key-hint">Key gratis milik kamu sendiri — daftar di apishort.com/dashboard, dramabos.live/register, dramaapi.live/register. Key hanya tersimpan di HP ini, tidak dikirim ke mana-mana. Kosong = sumber itu nonaktif.</p>
-      <div v-for="k in keyFields" :key="k.id" class="key-row">
-        <label>{{ k.label }}</label>
-        <div class="key-input-row">
-          <input :type="showKey[k.id] ? 'text' : 'password'" v-model="keyValues[k.id]" :placeholder="k.placeholder" />
-          <button class="mini-btn" @click="showKey[k.id] = !showKey[k.id]">{{ showKey[k.id] ? 'Sembunyi' : 'Lihat' }}</button>
-          <button class="mini-btn primary" @click="saveKey(k.id)">Simpan</button>
-        </div>
-        <p class="key-status">{{ k.status }}</p>
-      </div>
-    </details>
-
     <!-- Content -->
     <div class="content-container">
       <Loading v-if="loading" text="Memuat drama..." />
       <ErrorState v-else-if="error" :message="error" @retry="loadData" />
+      <p v-if="!loading && !error && items.length > 0" class="count-label">{{ items.length }} judul</p>
       <div v-else class="content-grid">
         <ContentCard
           v-for="item in items"
@@ -80,9 +66,8 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
 import {
-  DRAMA_SOURCES, settings,
-  goodshort, dramabox, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
-  apishort, dramabosLive, dramaapi,
+  DRAMA_SOURCES, prefetchPages,
+  goodshort, dramabox, nunodrama, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
 } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
@@ -113,7 +98,7 @@ const gsSubs = [
   { id: 'popular', label: 'Popular Now' },
 ];
 const dbSubs = [
-  { id: 'home', label: 'Beranda' },
+  { id: 'home', label: 'Semua' },
   { id: 'trending', label: 'Tren' },
   { id: 'must-sees', label: 'Pilihan' },
   { id: 'hidden-gems', label: 'Pilihan Lain' },
@@ -137,18 +122,6 @@ const setTab = (id) => {
 const setGsSub = (id) => { gsSub.value = id; loadData(); };
 const setDbSub = (id) => { dbSub.value = id; loadData(); };
 const setFrSub = (id) => { frSub.value = id; loadData(); };
-
-const keyFields = [
-  { id: 'apishort', label: 'APIShort — gratis permanen 100 req/hari', placeholder: 'Key APIShort (apishort.com/dashboard)', status: 'ShortMax dubbing Indonesia. Daftar gratis, tanpa kartu.' },
-  { id: 'dramabos', label: 'DramaBos — gratis permanen 1.000 req/bulan', placeholder: 'Key DramaBos (dramabos.live/register)', status: '42 platform drama pendek.' },
-  { id: 'dramaapi', label: 'DramaAPI — TRIAL 7 hari saja', placeholder: 'Key DramaAPI (dramaapi.live/register)', status: 'Bukan gratis permanen — setelah 7 hari trial habis, berbayar $15/bulan. Jangan jadikan andalan.' },
-];
-const keyValues = ref({ apishort: settings.getApiKey('apishort'), dramabos: settings.getApiKey('dramabos'), dramaapi: settings.getApiKey('dramaapi') });
-const showKey = ref({});
-const saveKey = (id) => {
-  settings.setApiKey(id, keyValues.value[id]);
-  if (activeTab.value === id) loadData();
-};
 
 const getItemId = (item) => item.id || item.bookId || item.playletId || item.slug || Math.random();
 const getItemLink = (item) => {
@@ -179,11 +152,13 @@ const loadData = async () => {
   try {
     let res = [];
     switch (activeTab.value) {
-      // v1.5b: GoodShort — 'Semua' = browse katalog (20/hal, total 500);
-      // kolom lain = 6 judul dari home (tetap, tanpa paginasi).
+      // v1.6: 'Semua' = browse katalog (500) — 5 halaman paralel = 100 judul
+      // langsung, tanpa ketuk "Muat Lebih Banyak" berulang. Kolom lain =
+      // 6 judul dari home (isi asli situs, tetap).
       case 'goodshort': {
         if (gsSub.value === 'all') {
-          const r = await goodshort.browse(1); res = r.items; hasMore.value = r.hasMore;
+          const r = await prefetchPages((p) => goodshort.browse(p), [1, 2, 3, 4, 5]);
+          res = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 5;
         } else {
           const h = await goodshort.home();
           const col = {
@@ -197,35 +172,56 @@ const loadData = async () => {
         }
         break;
       }
-      // v1.5b: DramaBox (baru) — Beranda / Tren / Pilihan / Genre.
+      // v1.6: 'Semua' = browse katalog DramaBox (500) — 5 halaman = 100 judul.
+      // Tren/Pilihan = 2 halaman channel (36). Genre = 3 halaman.
       case 'dramabox': {
-        if (dbSub.value === 'home') { res = await dramabox.home(); hasMore.value = false; }
-        else if (dbSub.value === 'genre') {
+        if (dbSub.value === 'home') {
+          const r = await prefetchPages((p) => dramabox.browse(p), [1, 2, 3, 4, 5]);
+          res = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 5;
+        } else if (dbSub.value === 'genre') {
           if (!dbGenres.value.length) dbGenres.value = await dramabox.genres();
           if (!dbGenre.value) {
             const g = dbGenres.value.find((x) => x.name && x.name.toLowerCase() !== 'all');
             dbGenre.value = g ? g.id : dbGenres.value[0]?.id;
           }
-          const r = await dramabox.genre(dbGenre.value, 1); res = r.items; hasMore.value = r.hasMore;
+          const r = await prefetchPages((p) => dramabox.genre(dbGenre.value, p), [1, 2, 3]);
+          res = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 3;
         } else {
-          const r = await dramabox.channel(dbSub.value, 1); res = r.items; hasMore.value = r.hasMore;
+          const r = await prefetchPages((p) => dramabox.channel(dbSub.value, p), [1, 2]);
+          res = r.items; page.value = r.lastPage || 1; hasMore.value = false;
         }
         break;
       }
       case 'flickreels': { const h = await flickreelsWeb.home(); res = h.all; break; }
-      // v1.5b: ShortMax home PAGINASI (sebelumnya selalu halaman 1).
-      case 'shortmax': res = await shortmaxWeb.home(1); hasMore.value = res.length >= 20; break;
+      // v1.6: ShortMax home() kini browse via search('a') yang paginasi
+      // nyata — 5 halaman paralel = 100 judul (v1.5 mentok 20 karena
+      // queryPage mengembalikan 20 judul YANG SAMA tiap halaman).
+      case 'shortmax': {
+        const r = await prefetchPages((p) => shortmaxWeb.home(p), [1, 2, 3, 4, 5]);
+        res = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 5;
+        break;
+      }
       // v1.5b: ReelShort kini SEMUA rak (100 judul) — tanpa load more.
       case 'reelshort': res = await reelshortWeb.home(); break;
       case 'freereels': {
         if (frSub.value === 'trending') {
-          const r = await freereels.trending(); res = r.items; frNext.value = r.next; hasMore.value = !!r.next;
+          // v1.6: ikuti kursor 3x supaya Tren langsung banyak.
+          let next = null; const all = [];
+          for (let i = 0; i < 3; i++) {
+            const r = await freereels.trending(next);
+            all.push(...r.items); next = r.next;
+            if (!next || !r.items.length) break;
+          }
+          const seen = new Set();
+          res = all.filter((x) => { const k = x.id; if (!k || seen.has(k)) return false; seen.add(k); return true; });
+          frNext.value = next; hasMore.value = !!next;
         } else { res = await freereels.feed(); }
         break;
       }
-      case 'apishort': res = await apishort.popular(1); hasMore.value = res.length > 0; break;
-      case 'dramabos': res = await dramabosLive.home(1); hasMore.value = res.length > 0; break;
-      case 'dramaapi': res = await dramaapi.home(1); hasMore.value = res.length > 0; break;
+      // v1.6: NunoDrama (baru) — For You 20 judul (HTML 1 halaman;
+      // paginasi daftar lewat API situs yang diblokir 403 — cari untuk
+      // lebih banyak; putar via ShortMax, lihat DramaDetail/Watch).
+      case 'nunodrama': res = await nunodrama.home(); break;
       default: res = [];
     }
     items.value = Array.isArray(res) ? res : [];
@@ -259,8 +255,10 @@ const loadMore = async () => {
         break;
       }
       case 'dramabox': {
-        if (dbSub.value === 'home') { hasMore.value = false; return; }
-        if (dbSub.value === 'genre') {
+        if (dbSub.value === 'home') {
+          const r = await dramabox.browse(page.value);
+          dedupAppend(r.items); hasMore.value = r.hasMore;
+        } else if (dbSub.value === 'genre') {
           const r = await dramabox.genre(dbGenre.value, page.value);
           dedupAppend(r.items); hasMore.value = r.hasMore;
         } else {
@@ -276,9 +274,6 @@ const loadMore = async () => {
         dedupAppend(r.items); frNext.value = r.next; hasMore.value = !!r.next;
         break;
       }
-      case 'apishort': { const d = await apishort.popular(page.value); dedupAppend(d); if (!d.length) hasMore.value = false; break; }
-      case 'dramabos': { const d = await dramabosLive.home(page.value); dedupAppend(d); if (!d.length) hasMore.value = false; break; }
-      case 'dramaapi': { const d = await dramaapi.home(page.value); dedupAppend(d); if (!d.length) hasMore.value = false; break; }
       default: hasMore.value = false; return;
     }
   } catch (e) {
@@ -334,28 +329,10 @@ onMounted(loadData);
   padding: 0 var(--space-md); margin-bottom: var(--space-md);
   font-size: var(--font-size-xs); color: var(--text-secondary);
 }
-.key-settings {
-  margin: 0 var(--space-md) var(--space-md); padding: var(--space-sm) var(--space-md);
-  background: var(--bg-card); border-radius: var(--radius-md);
-  font-size: var(--font-size-sm); color: var(--text-secondary);
+.count-label {
+  padding: 0 var(--space-md); margin-bottom: var(--space-sm);
+  font-size: var(--font-size-xs); color: var(--text-secondary);
 }
-.key-settings summary { cursor: pointer; font-weight: 600; color: var(--text-primary); }
-.key-hint { margin: var(--space-sm) 0; font-size: var(--font-size-xs); line-height: 1.5; }
-.key-row { margin-top: var(--space-sm); }
-.key-row label { font-weight: 600; color: var(--text-primary); font-size: var(--font-size-xs); }
-.key-input-row { display: flex; gap: var(--space-xs); margin-top: 4px; }
-.key-input-row input {
-  flex: 1; min-width: 0; background: var(--bg-primary); border: 1px solid var(--hatch-widget-border, #444);
-  border-radius: var(--radius-sm); padding: var(--space-xs) var(--space-sm);
-  color: var(--text-primary); font-size: var(--font-size-sm);
-}
-.mini-btn {
-  padding: var(--space-xs) var(--space-sm); background: var(--bg-primary);
-  border-radius: var(--radius-sm); color: var(--text-secondary); font-size: var(--font-size-xs);
-  white-space: nowrap;
-}
-.mini-btn.primary { background: var(--accent); color: white; }
-.key-status { font-size: var(--font-size-xs); color: var(--text-muted); margin-top: 2px; }
 .content-container { padding: 0 var(--space-md); }
 .content-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: var(--space-md);
@@ -368,4 +345,5 @@ onMounted(loadData);
 }
 .load-more-btn:disabled { opacity: 0.5; }
 </style>
+
 
