@@ -46,7 +46,7 @@
       <video
         v-else-if="videoUrl"
         ref="videoRef"
-        :src="videoUrl"
+        :src="useHls ? undefined : videoUrl"
         controls
         autoplay
         playsinline
@@ -108,7 +108,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, inject } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch, inject, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   dramabox,
@@ -147,6 +147,83 @@ const error = ref('');
 const autoplayEnabled = ref(true); // Default ON
 const subtitleBlobUrl = ref('');
 const subtitleRawUrl = ref('');
+
+// v1.9: NunoDrama/ShortMax HLS diputar lewat hls.js (MSE), BUKAN <video>
+// native. Bukti v1.8 gagal di HP (screenshot user 2026-12-08 23:36 WIB):
+// blob URL playlist m3u8 ke <video> native -> "Gagal memuat video.
+// Format tidak didukung." — WebView Android tidak bisa menebak HLS dari
+// blob URL (tanpa ekstensi .m3u8 / MIME salah). hls.js mem-parsing
+// manifest sendiri dan memutar lewat Media Source Extensions; manifest
+// blob (segmen sudah absolut, 200 tanpa Referer — terverifikasi v1.8)
+// dimuat lewat XHR hls.js. hls.js di-vendor ke public/hls.min.js (UMD,
+// window.Hls, v1.7.4) supaya tidak bergantung CDN dan tidak mengubah
+// package-lock (workflow memakai npm ci).
+const useHls = ref(false);
+let hlsInstance = null;
+let hlsLibPromise = null;
+const loadHlsLib = () => {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (hlsLibPromise) return hlsLibPromise;
+  hlsLibPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = '/hls.min.js';
+    s.onload = () => (window.Hls ? resolve(window.Hls) : reject(new Error('Hls tidak tersedia')));
+    s.onerror = () => reject(new Error('gagal memuat hls.js'));
+    document.head.appendChild(s);
+    setTimeout(() => reject(new Error('timeout memuat hls.js')), 15000);
+  });
+  hlsLibPromise.catch(() => { hlsLibPromise = null; });
+  return hlsLibPromise;
+};
+const destroyHls = () => {
+  if (hlsInstance) {
+    try { hlsInstance.destroy(); } catch { /* abaikan */ }
+    hlsInstance = null;
+  }
+};
+const initHls = async () => {
+  if (!useHls.value || !videoUrl.value) return;
+  const myUrl = videoUrl.value;
+  const videoEl = videoRef.value;
+  if (!videoEl) return;
+  let HlsLib;
+  try {
+    HlsLib = await loadHlsLib();
+  } catch (e) {
+    console.log('hls.js gagal dimuat, fallback ke video native:', e.message);
+    useHls.value = false; // template pasang :src native (perilaku lama)
+    return;
+  }
+  // Pengguna mungkin sudah pindah episode saat script dimuat.
+  if (videoUrl.value !== myUrl || !useHls.value) return;
+  if (!HlsLib.isSupported()) {
+    console.log('MSE tidak didukung, fallback ke video native');
+    useHls.value = false;
+    return;
+  }
+  destroyHls();
+  const hls = new HlsLib();
+  hlsInstance = hls;
+  let retried = false;
+  hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
+    videoEl.play().catch(() => {});
+  });
+  hls.on(HlsLib.Events.ERROR, (_event, data) => {
+    if (!data || !data.fatal) return;
+    if (!retried && data.type === HlsLib.ErrorTypes.NETWORK_ERROR) {
+      retried = true;
+      try { hls.startLoad(); return; } catch { /* lanjut ke error */ }
+    }
+    if (!retried && data.type === HlsLib.ErrorTypes.MEDIA_ERROR) {
+      retried = true;
+      try { hls.recoverMediaError(); return; } catch { /* lanjut ke error */ }
+    }
+    destroyHls();
+    error.value = 'Gagal memuat video. ' + (data.details || 'Format tidak didukung.');
+  });
+  hls.loadSource(myUrl);
+  hls.attachMedia(videoEl);
+};
 
 // Subtitle .vtt -> blob URL so <track> works without CORS on the subtitle host.
 // Falls back to the raw URL if the fetch fails.
@@ -250,12 +327,15 @@ const selectEpisode = (ep) => {
 };
 
 const onVideoError = () => {
+  if (useHls.value) return; // mode HLS: error ditangani handler hls.js
   error.value = 'Gagal memuat video. Format tidak didukung.';
 };
 
 // v1.8: NunoDrama gagal -> coba judul yang sama langsung di ShortMax
 // (BookID = shortPlayId; rute ulang memuat ulang video lewat jalur
-// ShortMax yang sama, termasuk perbaikan blob playlist v1.8).
+// ShortMax yang sama — blob playlist v1.8 + hls.js v1.9 — jadi kalau
+// NunoDrama gagal, tombol ini memutar lewat jalur yang sudah diperbaiki,
+// bukan mengulang cara yang sama persis).
 const tryShortMaxDirect = () => {
   router.replace(`/watch/shortmax/${id.value}/${episodeParam.value}`);
   loadVideo();
@@ -264,6 +344,9 @@ const tryShortMaxDirect = () => {
 const loadVideo = async () => {
   loading.value = true;
   error.value = '';
+  // v1.9: hancurkan instance hls.js sebelumnya sebelum ganti video.
+  destroyHls();
+  useHls.value = false;
   // v1.8: bebaskan blob URL playlist sebelumnya (ShortMax/NunoDrama).
   if (videoUrl.value && videoUrl.value.startsWith('blob:')) URL.revokeObjectURL(videoUrl.value);
   videoUrl.value = '';
@@ -337,6 +420,9 @@ const loadVideo = async () => {
       // shorttv.live) — <video> native tidak bisa mengirimnya, jadi
       // ambil playlist via CapacitorHttp + blob URL (videoBlobUrl).
       // Segmen .ts tidak digate, pemutar native bisa mengambilnya.
+      // v1.9: blob playlist ke <video> native TETAP gagal di HP
+      // ("Format tidak didukung" — screenshot user 23:36 WIB), jadi
+      // video HLS ini diputar lewat hls.js (useHls, lihat initHls).
       case 'nunodrama':
       case 'shortmax': {
         const det = await shortmaxWeb.detail(id.value);
@@ -349,6 +435,7 @@ const loadVideo = async () => {
         const rawUrl = shortmaxWeb.videoUrlFromEpisode(ep);
         if (!rawUrl) { error.value = `Episode ${epNumber} terkunci di server ShortMax (berbayar). Gratis episode 1–${det.lockBegin || '?'}.`; break; }
         videoUrl.value = await shortmaxWeb.videoBlobUrl(rawUrl);
+        useHls.value = true;
         break;
       }
 
@@ -396,10 +483,21 @@ const loadVideo = async () => {
     console.error(e);
   } finally {
     loading.value = false;
+    // v1.9: HLS (NunoDrama/ShortMax) diputar lewat hls.js setelah
+    // <video> ter-render; sumber lain tetap <video> native.
+    if (useHls.value && videoUrl.value && !error.value) {
+      await nextTick();
+      initHls();
+    }
   }
 };
 
 onMounted(loadVideo);
+
+onUnmounted(() => {
+  destroyHls();
+  if (videoUrl.value && videoUrl.value.startsWith('blob:')) URL.revokeObjectURL(videoUrl.value);
+});
 
 watch(() => route.params.episode, (newEp) => {
   if (newEp && newEp !== episodeParam.value) {
@@ -672,6 +770,7 @@ watch(() => route.params.episode, (newEp) => {
   cursor: pointer;
 }
 </style>
+
 
 
 
