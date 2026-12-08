@@ -99,21 +99,6 @@
       </div>
     </section>
 
-    <!-- Resolution Selector (for anime) -->
-    <section class="reso-section" v-if="source === 'anime'">
-      <h3>Kualitas</h3>
-      <div class="reso-tabs">
-        <button
-          v-for="r in resolutions"
-          :key="r"
-          class="reso-btn"
-          :class="{ active: resolution === r }"
-          @click="resolution = r; loadVideo()"
-        >
-          {{ r }}
-        </button>
-      </div>
-    </section>
   </div>
 </template>
 
@@ -121,9 +106,8 @@
 import { ref, computed, onMounted, watch, inject } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
-  dramabox, shortmax, melolo, flickreels, netshort, radreel, meloshort, anime,
+  dramabox,
   goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
-  apishort, dramabosLive, dramaapi,
 } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -155,8 +139,6 @@ const chapters = ref([]);
 const totalEpisodes = ref(0);
 const loading = ref(true);
 const error = ref('');
-const resolution = ref('480p');
-const resolutions = ['360p', '480p', '720p', '1080p'];
 const autoplayEnabled = ref(true); // Default ON
 const subtitleBlobUrl = ref('');
 const subtitleRawUrl = ref('');
@@ -311,76 +293,6 @@ const loadVideo = async () => {
         videoUrl.value = videoData?.playUrl || videoData?.videoUrl || videoData?.url || '';
         break;
         
-      case 'melolo':
-        // Melolo: need to get video ID from detail first
-        res = await melolo.detail(id.value);
-        const meloloData = res?.data || res;
-        title.value = meloloData?.name || '';
-        const meloloVideos = meloloData?.videos || [];
-        // Generate chapters for episode selector  
-        chapters.value = meloloVideos.map(v => ({
-          id: v.vid,
-          chapterIndex: v.episode - 1,
-          episode: v.episode
-        }));
-        totalEpisodes.value = meloloVideos.length;
-        // Find video by episode number (1-based)
-        const targetVideo = meloloVideos.find(v => v.episode === epNumber);
-        if (targetVideo) {
-          res = await melolo.video(targetVideo.vid);
-          videoData = res?.data || res;
-          videoUrl.value = videoData?.url || videoData?.playUrl || videoData?.videoUrl || '';
-        }
-        break;
-        
-      case 'radreel':
-        // Get episodes list first
-        try {
-          const epRes = await radreel.episodes(id.value);
-          const radreelEps = epRes?.data || [];
-          chapters.value = radreelEps.map((ep, idx) => ({
-            chapterIndex: ep.seq ?? idx,
-            title: ep.title
-          }));
-          totalEpisodes.value = radreelEps.length;
-        } catch (e) {}
-        // Play video - seq is 0-indexed
-        res = await radreel.play(id.value, epIndex);
-        videoData = res?.data || res;
-        videoUrl.value = videoData?.videoUrl || videoData?.playUrl || videoData?.url || '';
-        title.value = videoData?.title || '';
-        break;
-        
-      case 'meloshort':
-        // Get detail for chapters - data IS the chapters array
-        try {
-          const detailRes = await meloshort.detail(id.value);
-          // MeloShort detail returns data as array of chapters directly
-          const meloshortChapters = Array.isArray(detailRes?.data) ? detailRes.data : [];
-          chapters.value = meloshortChapters.map((ch, idx) => ({
-            id: ch.chapter_id,
-            chapterIndex: ch.chapter_index - 1 // Convert to 0-based
-          }));
-          totalEpisodes.value = meloshortChapters.length;
-          // Get title from first chapter or play response
-        } catch (e) {
-          console.log('MeloShort detail error:', e);
-        }
-        // Play - epNumber is 1-based (matches chapter_index)
-        res = await meloshort.play(id.value, epNumber);
-        videoData = res?.data || res;
-        title.value = videoData?.drama_title || '';
-        // Use full_play_url which is the complete URL
-        videoUrl.value = videoData?.full_play_url || videoData?.play_url_720p || 
-                         videoData?.play_url || '';
-        break;
-        
-      case 'netshort':
-        res = await netshort.watch(id.value, epNumber);
-        videoData = res?.data || res;
-        videoUrl.value = videoData?.playUrl || videoData?.videoUrl || videoData?.url || '';
-        break;
-        
       case 'goodshort': {
         const det = await goodshort.detail(id.value);
         title.value = det?.bookName || det?.name || '';
@@ -405,6 +317,8 @@ const loadVideo = async () => {
         break;
       }
 
+      // v1.6: NunoDrama = ShortMax (BookID = shortPlayId) — logika sama.
+      case 'nunodrama':
       case 'shortmax': {
         const det = await shortmaxWeb.detail(id.value);
         title.value = det?.shortPlayName || '';
@@ -445,58 +359,6 @@ const loadVideo = async () => {
         break;
       }
 
-      case 'apishort': {
-        const det = await apishort.detail(id.value);
-        title.value = det?.title || '';
-        const eps = await apishort.episodes(id.value);
-        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: `Episode ${e.episode}` }));
-        totalEpisodes.value = eps.length;
-        const ep = eps[epIndex];
-        if (!ep?.videoUrl) { error.value = 'Video episode ini tidak tersedia.'; break; }
-        videoUrl.value = ep.videoUrl;
-        break;
-      }
-
-      case 'dramabos': {
-        const det = await dramabosLive.detail(id.value);
-        title.value = det?.title || '';
-        const eps = await dramabosLive.episodes(id.value);
-        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: `Episode ${e.episode}` }));
-        totalEpisodes.value = eps.length;
-        let url = eps[epIndex]?.videoUrl || '';
-        if (!url) url = await dramabosLive.play(id.value);
-        if (!url) { error.value = 'Video episode ini tidak tersedia.'; break; }
-        videoUrl.value = url;
-        break;
-      }
-
-      case 'dramaapi': {
-        const det = await dramaapi.detail(id.value);
-        title.value = det?.title || '';
-        const eps = await dramaapi.episodes(id.value);
-        chapters.value = eps.map((e, i) => ({ chapterIndex: i, title: `Episode ${e.episode}` }));
-        totalEpisodes.value = eps.length;
-        const p = await dramaapi.play(id.value, epNumber);
-        if (!p.streamUrl) { error.value = 'Video episode ini tidak tersedia.'; break; }
-        videoUrl.value = p.streamUrl;
-        if (p.subtitleUrl) await loadSubtitle(p.subtitleUrl);
-        break;
-      }
-
-      case 'anime':
-        // Sansekai getvideo API - episodeParam is the chapter.url
-        res = await anime.getVideo(episodeParam.value, resolution.value);
-        // Response is array, get first item
-        const animeData = Array.isArray(res?.data) ? res.data[0] : (res?.data || res);
-        videoUrl.value = animeData?.stream || animeData?.url || animeData?.videoUrl || '';
-        // Try different resolutions if stream is empty
-        if (!videoUrl.value && resolution.value !== '720p') {
-          const res720 = await anime.getVideo(episodeParam.value, '720p');
-          const data720 = Array.isArray(res720?.data) ? res720.data[0] : res720?.data;
-          videoUrl.value = data720?.stream || data720?.url || '';
-        }
-        break;
-        
       default:
         error.value = 'Sumber tidak didukung';
     }
@@ -777,6 +639,7 @@ watch(() => route.params.episode, (newEp) => {
   cursor: pointer;
 }
 </style>
+
 
 
 
