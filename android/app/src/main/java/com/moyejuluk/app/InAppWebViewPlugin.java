@@ -23,6 +23,7 @@ public class InAppWebViewPlugin extends Plugin {
         int episode = call.getInt("episode", 1);
         int total = call.getInt("total", 0);
         String title = call.getString("title", "");
+        String urlTemplate = call.getString("urlTemplate", "");
         if (url == null || url.isEmpty()) {
             call.reject("URL kosong");
             return;
@@ -33,6 +34,7 @@ public class InAppWebViewPlugin extends Plugin {
         intent.putExtra(NunoPlayerActivity.EXTRA_EPISODE, episode);
         intent.putExtra(NunoPlayerActivity.EXTRA_TOTAL, total);
         intent.putExtra(NunoPlayerActivity.EXTRA_TITLE, title);
+        intent.putExtra(NunoPlayerActivity.EXTRA_URL_TEMPLATE, urlTemplate);
         getActivity().startActivity(intent);
         call.resolve();
     }
