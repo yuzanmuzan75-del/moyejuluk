@@ -5,19 +5,7 @@
       <p class="page-sub">Bahasa Indonesia • manga + manhwa + manhua</p>
     </header>
 
-    <!-- Source Tabs: BOTH sources, for update-speed comparison -->
-    <div class="tabs">
-      <button
-        v-for="tab in sourceTabs"
-        :key="tab.id"
-        class="tab-btn"
-        :class="{ active: activeSource === tab.id }"
-        @click="activeSource = tab.id"
-      >
-        {{ tab.label }}
-      </button>
-    </div>
-    <p class="source-note">{{ activeSourceNote }} — Bandingkan "Terbaru" kedua sumber untuk melihat mana yang paling cepat update.</p>
+    <p class="source-note">Sumber: Komikku (komiku.org) — update harian, manga + manhwa + manhua campur. Daftar "Terbaru" menampilkan chapter terbaru beserta waktu update-nya.</p>
 
     <!-- Sort Tabs -->
     <div class="sub-tabs">
@@ -74,7 +62,7 @@ import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
-const sourceTabs = KOMIK_SOURCES;
+const sourceTabs = KOMIK_SOURCES; // v2: hanya Komikku (keputusan user 08 Des 2026)
 const sortTabs = [
   { id: 'latest', label: 'Terbaru' },
   { id: 'popular', label: 'Populer' },
@@ -98,6 +86,8 @@ const activeSourceNote = computed(() => {
   const t = sourceTabs.find((x) => x.id === activeSource.value);
   return t ? `${t.label} (${t.base}) — ${t.note}` : '';
 });
+// activeSource is fixed to 'komikku' in v2 (single source); kept as ref so
+// loadData/getItemLink stay unchanged.
 
 const getItemKey = (item) => `${item.kind || 'comic'}:${item.slug}`;
 const getItemLink = (item) => {
@@ -130,7 +120,7 @@ const loadData = async () => {
       items.value = items.value.filter((x) => !x.type || x.type.toLowerCase() === activeType.value.toLowerCase());
     }
   } catch (e) {
-    error.value = 'Gagal memuat komik dari ' + (activeSource.value === 'komikku' ? 'Komikku (komiku.org)' : 'ZeroneWatch (komiku.com)') + ': ' + (e.message || 'coba lagi.');
+    error.value = 'Gagal memuat komik dari Komikku (komiku.org): ' + (e.message || 'coba lagi.');
     console.error(e);
   } finally {
     loading.value = false;
