@@ -37,7 +37,6 @@
         controls
         autoplay
         playsinline
-        crossorigin="anonymous"
         class="video-player"
         @error="onVideoError"
         @ended="onVideoEnded"
@@ -244,22 +243,6 @@ const loadVideo = async () => {
         videoUrl.value = videoData?.playUrl || videoData?.videoUrl || videoData?.url || '';
         break;
         
-      case 'shortmax':
-        // ShortMax play API returns video_480, video_720, etc. inside 'video' object
-        res = await shortmax.play(id.value, epNumber);
-        videoData = res?.data || res;
-        // Video URLs are inside videoData.video object
-        const videoObj = videoData?.video || videoData;
-        videoUrl.value = videoObj?.video_720 || videoObj?.video_480 || videoObj?.video_360 || 
-                         videoObj?.video_1080 || '';
-        title.value = videoData?.name || videoData?.title || '';
-        totalEpisodes.value = videoData?.total || 0;
-        // Generate chapters for episode selector
-        if (totalEpisodes.value > 0 && chapters.value.length === 0) {
-          chapters.value = Array.from({ length: totalEpisodes.value }, (_, i) => ({ chapterIndex: i }));
-        }
-        break;
-        
       case 'melolo':
         // Melolo: need to get video ID from detail first
         res = await melolo.detail(id.value);
@@ -328,17 +311,6 @@ const loadVideo = async () => {
         res = await netshort.watch(id.value, epNumber);
         videoData = res?.data || res;
         videoUrl.value = videoData?.playUrl || videoData?.videoUrl || videoData?.url || '';
-        break;
-        
-      case 'flickreels':
-        res = await flickreels.detail(id.value);
-        videoData = res?.data || res;
-        title.value = videoData?.detail?.name || videoData?.name || '';
-        const episodes = videoData?.episodes || [];
-        if (episodes[epNumber - 1]) {
-          videoUrl.value = episodes[epNumber - 1]?.videoUrl || '';
-        }
-        totalEpisodes.value = episodes.length;
         break;
         
       case 'goodshort': {
@@ -688,4 +660,5 @@ watch(() => route.params.episode, (newEp) => {
   cursor: pointer;
 }
 </style>
+
 
