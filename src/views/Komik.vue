@@ -5,7 +5,18 @@
       <p class="page-sub">Bahasa Indonesia • manga + manhwa + manhua</p>
     </header>
 
-    <p class="source-note">Sumber: Komikku (komiku.org) — update harian, manga + manhwa + manhua campur. Daftar "Terbaru" menampilkan chapter terbaru beserta waktu update-nya.</p>
+    <p class="source-note">{{ activeSourceNote }}</p>
+
+    <!-- Source Tabs (v1.6: Komikku + KomikIndo) -->
+    <div class="tabs">
+      <button
+        v-for="s in sourceTabs"
+        :key="s.id"
+        class="tab-btn"
+        :class="{ active: activeSource === s.id }"
+        @click="activeSource = s.id"
+      >{{ s.name }}</button>
+    </div>
 
     <!-- Sort Tabs -->
     <div class="sub-tabs">
@@ -37,6 +48,7 @@
     <div class="content-container">
       <Loading v-if="loading" text="Memuat komik..." />
       <ErrorState v-else-if="error" :message="error" @retry="loadData" />
+      <p v-if="!loading && !error && items.length > 0" class="count-label">{{ items.length }} judul</p>
       <div v-else class="content-grid">
         <ContentCard
           v-for="item in items"
@@ -63,7 +75,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
-import { komik, KOMIK_SOURCES } from '../api';
+import { komik, KOMIK_SOURCES, prefetchPages } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -130,20 +142,36 @@ const loadData = async () => {
   try {
     let res = [];
     switch (activeSort.value) {
-      case 'latest': res = await komik.latest(activeSource.value); break;
+      case 'latest': {
+        if (activeSource.value === 'komikindo') {
+          // v1.6: REST 100 judul/halaman — halaman 1 saja sudah 100.
+          res = await komik.latest('komikindo');
+          hasMore.value = (res || []).length >= 100;
+        } else {
+          res = await komik.latest('komikku');
+        }
+        break;
+      }
       case 'popular': res = await komik.popular(activeSource.value); break;
-      case 'list': res = await komik.list(activeSource.value, activeType.value, 1); break;
+      case 'list': {
+        if (activeSource.value === 'komikindo') {
+          // v1.6: REST 100 judul/halaman — halaman 1 saja sudah 100.
+          res = await komik.list('komikindo', activeType.value, 1);
+          hasMore.value = (res || []).length >= 100;
+        } else {
+          // v1.6: Komikku 10 judul/halaman — 10 halaman paralel = 100.
+          const r = await prefetchPages((p) => komik.list('komikku', activeType.value, p), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+          res = r.items; page.value = r.lastPage || 1; hasMore.value = r.lastPage >= 10;
+        }
+        break;
+      }
     }
     items.value = Array.isArray(res) ? res : [];
     if (activeSort.value !== 'latest' && activeType.value) {
       items.value = items.value.filter((x) => !x.type || x.type.toLowerCase() === activeType.value.toLowerCase());
     }
-    // v1.5b: 'Daftar A-Z' PAGINASI (/daftar-komik/page/N/ atau API
-    // /browse?page=N — 10/halaman via API JSON). Terbaru (40) & Populer
-    // (18) adalah satu halaman dari beranda — tanpa load more.
-    if (activeSort.value === 'list') hasMore.value = items.value.length > 0;
   } catch (e) {
-    error.value = 'Gagal memuat komik dari Komikku (komiku.org): ' + (e.message || 'coba lagi.');
+    error.value = 'Gagal memuat komik (' + activeSource.value + '): ' + (e.message || 'coba lagi.');
     console.error(e);
   } finally {
     loading.value = false;
@@ -152,11 +180,17 @@ const loadData = async () => {
 
 // v1.5b: halaman berikut Daftar A-Z (dedup by slug).
 const loadMore = async () => {
-  if (loadingMore.value || !hasMore.value || activeSort.value !== 'list') return;
+  if (loadingMore.value || !hasMore.value) return;
+  if (activeSort.value !== 'list' && !(activeSort.value === 'latest' && activeSource.value === 'komikindo')) return;
   loadingMore.value = true;
   page.value++;
   try {
-    const res = await komik.list(activeSource.value, activeType.value, page.value);
+    // v1.6: Terbaru KomikIndo paginasi REST (100/halaman, dedup karena
+    // paginasi REST-nya agak kabur); Daftar A-Z lanjut dari halaman
+    // terakhir prefetch (10 untuk Komikku, 1 untuk KomikIndo).
+    const res = activeSort.value === 'latest'
+      ? await komik.latest('komikindo', page.value)
+      : await komik.list(activeSource.value, activeType.value, page.value);
     const list = Array.isArray(res) ? res : [];
     const seen = new Set(items.value.map((x) => x.slug));
     for (const it of list) if (!seen.has(it.slug)) items.value.push(it);
@@ -195,6 +229,11 @@ onMounted(loadData);
   padding: 0 var(--space-md); margin-bottom: var(--space-md);
   font-size: var(--font-size-xs); color: var(--text-secondary); line-height: 1.5;
 }
+
+.count-label {
+  padding: 0 var(--space-md); margin-bottom: var(--space-sm);
+  font-size: var(--font-size-xs); color: var(--text-secondary);
+}
 .sub-tabs {
   display: flex; gap: var(--space-md); padding: var(--space-sm) var(--space-md);
   margin-bottom: var(--space-md); overflow-x: auto; scrollbar-width: none;
@@ -222,5 +261,6 @@ onMounted(loadData);
 }
 .empty-state { text-align: center; padding: var(--space-xl); color: var(--text-secondary); }
 </style>
+
 
 
