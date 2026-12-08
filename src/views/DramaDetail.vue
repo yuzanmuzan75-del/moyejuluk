@@ -49,8 +49,6 @@
         <p class="synopsis">{{ synopsis }}</p>
       </section>
 
-      <p v-if="lockNote" class="lock-note">{{ lockNote }}</p>
-
       <!-- Episodes -->
       <section class="detail-section" v-if="episodes.length > 0">
         <h3>Pilih Episode ({{ episodes.length }})</h3>
@@ -85,10 +83,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
-import {
-  dramabox, nunodrama,
-  goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels,
-} from '../api';
+import { dramafren } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 
@@ -100,36 +95,29 @@ const data = ref(null);
 const episodes = ref([]);
 const loading = ref(true);
 const error = ref('');
-const lockNote = ref('');
 
 // Poster from query param (passed from list page)
 const queryPoster = computed(() => route.query.poster || '');
 
 const poster = computed(() => {
   if (!data.value) return queryPoster.value;
-  return data.value.cover || data.value.coverWap || data.value.coverImgUrl || data.value.drama_cover ||
-         data.value.poster || data.value.image || queryPoster.value;
+  return data.value.cover || queryPoster.value;
 });
 const title = computed(() => {
   if (!data.value) return '';
-  return data.value.bookName || data.value.name || data.value.title ||
-         data.value.drama_title || data.value.dramaName || '';
+  return data.value.title || '';
 });
 const synopsis = computed(() => {
   if (!data.value) return '';
-  return data.value.introduction || data.value.desc || data.value.description ||
-         data.value.intro || data.value.summary || '';
+  return data.value.synopsis || '';
 });
 const episodeCount = computed(() => {
   if (!data.value) return 0;
-  return data.value.chapterCount || data.value.episodeCount || data.value.episodes ||
-         data.value.totalEpisode || data.value.total_episodes || episodes.value.length || 0;
+  return data.value.totalEpisodes || data.value.episodes || episodes.value.length || 0;
 });
 const tags = computed(() => {
   if (!data.value) return [];
-  const raw = data.value.tags || data.value.tag_list || [];
-  if (Array.isArray(raw)) return raw.map((t) => typeof t === 'string' ? t : t.tagName || t.displayName || t.name).filter(Boolean);
-  return [];
+  return Array.isArray(data.value.genres) ? data.value.genres : [];
 });
 
 const posterError = ref(false);
@@ -148,99 +136,25 @@ const getWatchUrl = (ep, idx) => {
 const loadData = async () => {
   loading.value = true;
   error.value = '';
-  lockNote.value = '';
   data.value = null;
   episodes.value = [];
 
   try {
-    let res, epRes;
-    switch (source.value) {
-      // ---------- v2 live sources ----------
-      case 'goodshort': {
-        res = await goodshort.detail(id.value);
-        data.value = res || {};
-        const recs = await goodshort.chaptersAll(id.value);
-        episodes.value = recs.map((r, idx) => ({
-          chapterId: r.id, chapterIndex: idx,
-          title: r.chapterName || `Episode ${idx + 1}`,
-          locked: !r.m3u8Path, price: r.price,
-        }));
-        const locked = episodes.value.filter((e) => e.locked).length;
-        if (locked > 0) lockNote.value = `Gratis ${episodes.value.length - locked} episode pertama; ${locked} episode berikutnya terkunci di server (berbayar).`;
-        break;
-      }
-      case 'flickreels': {
-        res = await flickreelsWeb.detail(id.value);
-        data.value = res || {};
-        episodes.value = (res.episodes || []).map((e, idx) => ({ ...e, chapterIndex: idx }));
-        if (res.startPayNum > 1) lockNote.value = `Gratis episode 1–${res.startPayNum - 1}; episode ${res.startPayNum}+ terkunci di server.`;
-        break;
-      }
-      case 'shortmax': {
-        res = await shortmaxWeb.detail(id.value);
-        data.value = { title: res.shortPlayName, cover: res.coverId, summary: res.summary, tags: (res.labelList || []).map((t) => t.displayName) };
-        episodes.value = (res.episodeList || []).map((e) => ({
-          chapterId: e.episodeNum, chapterIndex: e.episodeNum - 1,
-          title: `Episode ${e.episodeNum}`, locked: !e.encryptedVideoUrl,
-        }));
-        if (res.lockBegin) lockNote.value = `Gratis episode 1–${res.lockBegin} (dubbing Indonesia); episode ${res.lockBegin + 1}+ terkunci di server.`;
-        break;
-      }
-      // ---------- v1.6: NunoDrama — katalog dari nunodrama.my.id,
-      // putar via ShortMax (BookID = ShortMax shortPlayId). Detail
-      // NunoDrama kadang 403 dari VM (Cloudflare) — fallback ke
-      // shortmaxWeb.detail yang terbukti jalan.
-      case 'nunodrama': {
-        let nuno = null;
-        try { nuno = await nunodrama.detail(id.value); } catch (e) { /* fallback ke ShortMax */ }
-        res = await shortmaxWeb.detail(id.value);
-        data.value = {
-          title: nuno?.title || res.shortPlayName, cover: nuno?.cover || res.coverId,
-          summary: nuno?.synopsis || res.summary, tags: (res.labelList || []).map((t) => t.displayName),
-        };
-        episodes.value = (res.episodeList || []).map((e) => ({
-          chapterId: e.episodeNum, chapterIndex: e.episodeNum - 1,
-          title: `Episode ${e.episodeNum}`, locked: !e.encryptedVideoUrl,
-        }));
-        if (res.lockBegin) lockNote.value = `Gratis episode 1–${res.lockBegin} (dubbing Indonesia); episode ${res.lockBegin + 1}+ terkunci di server.`;
-        break;
-      }
-      case 'reelshort': {
-        const found = await reelshortWeb.search(id.value);
-        const hit = found.find((x) => x.slug === id.value) || found[0];
-        if (!hit) throw new Error('Drama ReelShort tidak ditemukan');
-        data.value = { title: hit.title, cover: hit.cover, summary: hit.synopsis };
-        const { episodes: eps } = await reelshortWeb.episodes(hit.slug, hit.bookId);
-        episodes.value = eps.map((e, idx) => ({ chapterId: e.chapterId, chapterIndex: idx, episode: e.episode, title: `Episode ${e.episode}` }));
-        break;
-      }
-      case 'freereels': {
-        res = await freereels.detail(id.value);
-        data.value = { title: res.title, cover: res.cover, summary: res.synopsis };
-        episodes.value = (res.episodes || []).map((e, idx) => ({ ...e, chapterIndex: idx, title: e.title || `Episode ${e.episode}` }));
-        if (res.subtitleUrl) lockNote.value = 'Subtitle Indonesia (id-ID) tersedia untuk episode ini.';
-        break;
-      }
-      case 'dramabox': {
-        res = await dramabox.detail(id.value);
-        data.value = res || {};
-        const ch = await dramabox.chapters(id.value);
-        episodes.value = (ch?.data?.chapters || []).map((e, idx) => ({
-          ...e, chapterIndex: e.chapterIndex ?? idx,
-          title: `Episode ${(e.chapterIndex ?? idx) + 1}`,
-        }));
-        const locked = episodes.value.filter((e) => e.locked).length;
-        if (locked > 0) lockNote.value = `Gratis ${episodes.value.length - locked} episode pertama (dubbing Indonesia); ${locked} episode berikutnya terkunci di server (berbayar).`;
-        break;
-      }
-
-      default:
-        error.value = 'Sumber tidak dikenali';
-    }
-
-    if (episodes.value.length === 0 && episodeCount.value > 0) {
-      episodes.value = Array.from({ length: episodeCount.value }, (_, i) => ({ index: i, chapterIndex: i }));
-    }
+    // v2.4: SATU-SATUNYA sumber drama = DramaFren. Semua episode full
+    // & gratis — tidak ada episode terkunci, tidak ada lockNote.
+    if (source.value !== 'dramafren') throw new Error('Sumber tidak dikenali');
+    const det = await dramafren.detail(id.value);
+    data.value = {
+      title: det.title,
+      cover: det.cover,
+      synopsis: det.synopsis,
+      genres: det.genres,
+      totalEpisodes: det.totalEpisodes,
+    };
+    episodes.value = (det.playlist || []).map((e, idx) => ({
+      chapterId: e.id, chapterIndex: idx,
+      title: e.name || `Episode ${idx + 1}`,
+    }));
   } catch (e) {
     error.value = 'Gagal memuat detail: ' + (e.message || 'coba lagi.');
     console.error(e);
@@ -411,6 +325,7 @@ onMounted(loadData);
   text-decoration: none;
 }
 </style>
+
 
 
 
