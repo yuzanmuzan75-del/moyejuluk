@@ -593,6 +593,31 @@ export const shortmaxWeb = {
             return v.video_720 || v.video_1080 || v.video_480 || '';
         } catch { return ''; }
     },
+    // v1.8: playlist ShortMax di Akamai HANYA merespons Referer
+    // https://www.shorttv.live/ (tanpa Referer / Referer localhost =
+    // 403 Access Denied — terverifikasi live 2026-12-08, 9 varian
+    // header: hanya Referer shorttv.live yang 200; segmen .ts TIDAK
+    // digate, 200 tanpa Referer; tanpa #EXT-X-KEY / #EXT-X-MAP).
+    // <video> native tidak bisa mengirim Referer itu (WebView
+    // Capacitor mengirim https://localhost/), jadi playlist diambil
+    // via CapacitorHttp (bisa set Referer), URI segmen relatif
+    // dijadikan absolut, lalu disajikan sebagai blob URL. Inilah
+    // kenapa NunoDrama (dan ShortMax langsung) tidak bisa play di HP
+    // padahal cover + daftar + episode ada. Gagal -> kembalikan URL
+    // mentah (perilaku lama, tidak lebih buruk).
+    async videoBlobUrl(rawUrl) {
+        if (!rawUrl || !rawUrl.includes('.m3u8')) return rawUrl || '';
+        try {
+            const text = await httpText(rawUrl, { headers: { Referer: 'https://www.shorttv.live/', 'User-Agent': UA_DESK } });
+            if (!text || !text.includes('#EXTM3U')) return rawUrl;
+            const rewritten = text.split(/\r?\n/).map((line) => {
+                const t = (line || '').trim();
+                if (!t || t.startsWith('#')) return line;
+                try { return new URL(t, rawUrl).href; } catch { return line; }
+            }).join('\n');
+            return URL.createObjectURL(new Blob([rewritten], { type: 'application/x-mpegURL' }));
+        } catch { return rawUrl; }
+    },
 };
 
 // ============================================================
@@ -1851,6 +1876,7 @@ export default {
     prefetchPages, DRAMA_SOURCES,
     anime, oploverz, anichin, komik, komikku, komikindo, KOMIK_SOURCES,
 };
+
 
 
 
