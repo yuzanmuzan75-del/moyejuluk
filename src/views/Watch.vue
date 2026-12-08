@@ -8,6 +8,7 @@
   <div class="watch-page feed-mode">
     <div
       class="feed-stage"
+      :class="{ 'ui-hidden': uiHidden }"
       :style="stageStyle"
       @touchstart.passive="onFeedTouchStart"
       @touchmove.passive="onFeedTouchMove"
@@ -100,6 +101,10 @@
           <button class="swipe-nav-btn" :disabled="!hasNextChapter" @click.stop="switchEpisode(1)">Berikutnya ›</button>
         </div>
       </div>
+
+      <!-- v2.1: petunjuk singkat saat layar bersih (transien, hilang
+           sendiri setelah 2,5 detik) — bukan UI permanen. -->
+      <div v-if="cleanHint" class="clean-hint">Layar bersih — ketuk untuk menampilkan menu</div>
     </div>
 
     <!-- v2.0: daftar episode sebagai bottom sheet (di luar feed-stage
@@ -166,6 +171,69 @@ const subtitleBlobUrl = ref('');
 
 // v2.0: bottom sheet daftar episode.
 const sheetOpen = ref(false);
+
+// ------------------------------------------------------------------
+// v2.1 — mode layar bersih ala TikTok.
+// Ketuk layar = sembunyikan/tampilkan semua overlay UI APLIKASI
+// (header atas + info bawah: judul, nomor episode, tombol
+// Sebelumnya/Berikutnya, petunjuk geser, tombol Auto, tombol
+// Episode). Overlay juga hilang otomatis setelah 4 detik tanpa
+// sentuhan. Yang disembunyikan HANYA UI aplikasi:
+//  - subtitle di dalam video (track <track>) TETAP tampil;
+//  - kontrol bawaan <video> tetap bisa dipakai (itu kontrol pemutar,
+//    bukan UI aplikasi, jadi ketuk di atas video juga tetap
+//    memutar/menjeda seperti biasa);
+//  - toast/spinner (transien) dan pesan error tetap tampil.
+// Ketuk TIDAK bentrok dengan geser: ketuk = gerak kecil + cepat;
+// geser = gerak besar -> pindah episode (logika lama, tidak diubah).
+// Ketuk di atas tombol/link tidak menyembunyikan UI (tombol tetap
+// bekerja seperti biasa).
+// ------------------------------------------------------------------
+const uiHidden = ref(false);
+const cleanHint = ref(false);
+let uiHideTimer = null;
+let cleanHintTimer = null;
+const UI_AUTO_HIDE_MS = 4000; // overlay hilang sendiri setelah 4 dtk
+const TAP_MAX_MOVE = 12; // px, gerak maksimal yang masih dihitung ketuk
+const TAP_MAX_MS = 400; // ms, durasi maksimal yang masih dihitung ketuk
+const tapStartTime = ref(0);
+const tapOnInteractive = ref(false);
+
+// Keputusan ketuk murni (bisa dites verbatim): ketuk = gerak kecil +
+// cepat + tidak dimulai di atas tombol/link/input.
+const isUiToggleTap = (dx, dy, dtMs, onInteractive) => {
+  if (onInteractive) return false;
+  if (dtMs > TAP_MAX_MS) return false;
+  return Math.abs(dx) <= TAP_MAX_MOVE && Math.abs(dy) <= TAP_MAX_MOVE;
+};
+const clearUiHideTimer = () => {
+  if (uiHideTimer) { clearTimeout(uiHideTimer); uiHideTimer = null; }
+};
+const showUi = () => {
+  uiHidden.value = false;
+  cleanHint.value = false;
+  if (cleanHintTimer) { clearTimeout(cleanHintTimer); cleanHintTimer = null; }
+  armUiAutoHide();
+};
+const hideUi = () => {
+  uiHidden.value = true;
+  cleanHint.value = true;
+  if (cleanHintTimer) clearTimeout(cleanHintTimer);
+  cleanHintTimer = setTimeout(() => { cleanHint.value = false; }, 2500);
+  clearUiHideTimer();
+};
+const armUiAutoHide = () => {
+  clearUiHideTimer();
+  // Jangan sembunyikan otomatis saat: sheet episode terbuka, masih
+  // memuat, ada error/terkunci, atau belum ada video.
+  if (sheetOpen.value || loading.value || error.value || isLocked.value || !videoUrl.value) return;
+  uiHideTimer = setTimeout(() => { hideUi(); }, UI_AUTO_HIDE_MS);
+};
+const toggleUi = () => { if (uiHidden.value) showUi(); else hideUi(); };
+// Sentuhan apa pun = pengguna aktif: mulai ulang timer auto-hide,
+// TAPI hanya kalau UI sedang tampil (saat UI tersembunyi, hanya
+// ketuk yang memunculkannya kembali — seperti TikTok).
+const noteUiActivity = () => { if (!uiHidden.value) armUiAutoHide(); };
 
 // v1.9: NunoDrama/ShortMax HLS diputar lewat hls.js (MSE), BUKAN <video>
 // native. Bukti v1.8 gagal di HP (screenshot user 2026-12-08 23:36 WIB):
@@ -382,7 +450,11 @@ const onFeedTouchStart = (e) => {
   if (!t) return;
   dragStartX.value = t.clientX;
   dragStartY.value = t.clientY;
+  // v2.1: rekam data ketuk (waktu + apakah dimulai di atas tombol).
+  tapStartTime.value = Date.now();
+  tapOnInteractive.value = !!(e.target && e.target.closest && e.target.closest('button, a, input, select, textarea'));
   dragging.value = true;
+  noteUiActivity();
 };
 const onFeedTouchMove = (e) => {
   if (!dragging.value || switching.value || loading.value) return;
@@ -401,6 +473,16 @@ const onFeedTouchEnd = (e) => {
   if (switching.value || loading.value) { feedOffset.value = 0; return; }
   const t = e.changedTouches?.[0];
   const dy = t ? t.clientY - dragStartY.value : feedOffset.value;
+  const dx = t ? t.clientX - dragStartX.value : 0;
+  // v2.1: ketuk (gerak kecil + cepat + bukan di atas tombol) =
+  // sembunyikan/tampilkan UI. Geser tetap ke logika di bawah.
+  if (isUiToggleTap(dx, dy, Date.now() - tapStartTime.value, tapOnInteractive.value)) {
+    feedTransition.value = 'transform .2s ease-out';
+    feedOffset.value = 0;
+    toggleUi();
+    return;
+  }
+  noteUiActivity();
   const h = stageHeight();
   if (dy < -80 || dy < -h * 0.22) switchEpisode(1); // geser ke atas = berikut
   else if (dy > 80 || dy > h * 0.22) switchEpisode(-1); // geser ke bawah = sebelum
@@ -659,6 +741,8 @@ const loadVideo = async ({ silent = false } = {}) => {
       await nextTick();
       initHls();
     }
+    // v2.1: video sudah siap -> mulai hitung auto-hide overlay.
+    armUiAutoHide();
   }
 };
 
@@ -670,8 +754,22 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.body.classList.remove('feed-mode');
+  clearUiHideTimer();
+  if (cleanHintTimer) { clearTimeout(cleanHintTimer); cleanHintTimer = null; }
   destroyHls();
   if (videoUrl.value && videoUrl.value.startsWith('blob:')) URL.revokeObjectURL(videoUrl.value);
+});
+
+// v2.1: error muncul -> UI harus terlihat (tombol "Coba Lagi" /
+// "Coba di ShortMax" jangan sampai tersembunyi). Sheet episode
+// dibuka -> UI terlihat; ditutup -> hitung auto-hide lagi.
+watch(error, (e) => {
+  if (e) { clearUiHideTimer(); uiHidden.value = false; }
+  else armUiAutoHide();
+});
+watch(sheetOpen, (open) => {
+  if (open) { clearUiHideTimer(); uiHidden.value = false; }
+  else armUiAutoHide();
 });
 
 // v2.0: episodeParam di-set SEBELUM router.replace di switchToChapterIndex,
@@ -727,6 +825,35 @@ watch(() => route.params.episode, (newEp) => {
   z-index: 6;
   background: linear-gradient(to bottom, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0));
   padding-bottom: var(--space-xl);
+  transition: opacity .25s ease, visibility .25s ease;
+}
+
+/* v2.1: mode layar bersih — semua overlay UI aplikasi menghilang
+   (opacity + visibility + pointer-events, supaya tombol yang
+   tersembunyi tidak bisa terketuk). Hanya UI aplikasi yang hilang:
+   subtitle video dan pesan error/toast/spinner tidak terpengaruh. */
+.feed-stage.ui-hidden .watch-header,
+.feed-stage.ui-hidden .video-info {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* v2.1: petunjuk singkat saat layar bersih (transien). */
+.clean-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--space-xl) + env(safe-area-inset-bottom, 0));
+  transform: translateX(-50%);
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-md);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 7;
 }
 
 .back-btn {
@@ -887,6 +1014,7 @@ watch(() => route.params.episode, (newEp) => {
   z-index: 6;
   background: linear-gradient(to top, rgba(0, 0, 0, 0.65), rgba(0, 0, 0, 0));
   padding-bottom: calc(var(--space-md) + env(safe-area-inset-bottom, 0));
+  transition: opacity .25s ease, visibility .25s ease;
 }
 
 .video-info-row {
@@ -1049,3 +1177,4 @@ body.feed-mode .navbar {
   display: none !important;
 }
 </style>
+
