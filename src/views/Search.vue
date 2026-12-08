@@ -70,13 +70,18 @@
       <div v-else-if="hasSearched" class="empty-state">
         <p>Tidak ada hasil untuk "{{ query }}"</p>
       </div>
+      <div v-if="!loading && !error && results.length > 0 && searchHasMore" class="load-more">
+        <button class="load-more-btn" @click="loadMoreSearch" :disabled="loadingMore">
+          {{ loadingMore ? 'Memuat...' : 'Muat Lebih Banyak' }}
+        </button>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
-import { anime, oploverz, anichin, komik, goodshort, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels, apishort, dramabosLive, dramaapi, settings } from '../api';
+import { anime, oploverz, anichin, komik, goodshort, dramabox, flickreelsWeb, shortmaxWeb, reelshortWeb, freereels, apishort, dramabosLive, dramaapi, settings } from '../api';
 import ContentCard from '../components/ContentCard.vue';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
@@ -89,6 +94,7 @@ const tabs = [
 
 const dramaSources = [
   { id: 'goodshort', label: 'GoodShort' },
+  { id: 'dramabox', label: 'DramaBox' },
   { id: 'flickreels', label: 'FlickReels' },
   { id: 'shortmax', label: 'ShortMax' },
   { id: 'reelshort', label: 'ReelShort' },
@@ -108,8 +114,11 @@ const query = ref('');
 const activeTab = ref('drama');
 const results = ref([]);
 const loading = ref(false);
+const loadingMore = ref(false);
 const error = ref('');
 const hasSearched = ref(false);
+const searchPage = ref(1);
+const searchHasMore = ref(false);
 
 const getItemId = (item) => {
   return item.id || item.bookId || item.urlId || item.manga_id || item.animeId || item.slug || Math.random();
@@ -156,9 +165,10 @@ const doSearch = async () => {
     switch (activeTab.value) {
       case 'drama':
         switch (activeSource.value) {
-          case 'goodshort': res = await goodshort.search(query.value); break;
+          case 'goodshort': res = await goodshort.search(query.value, 1); break;
+          case 'dramabox': res = await dramabox.search(query.value, 1); break;
           case 'flickreels': res = await flickreelsWeb.search(query.value); break;
-          case 'shortmax': res = await shortmaxWeb.search(query.value); break;
+          case 'shortmax': res = await shortmaxWeb.search(query.value, 1); break;
           case 'reelshort': res = await reelshortWeb.search(query.value); break;
           case 'freereels': res = await freereels.search(query.value); break;
           case 'apishort': res = await apishort.search(query.value); break;
@@ -189,16 +199,50 @@ const doSearch = async () => {
     let data;
     if (activeTab.value === 'anime') {
       data = res?.data?.animeList || res?.data || [];
+    } else if (Array.isArray(res?.items)) {
+      data = res.items; // v1.5b: dramabox.search -> { items, hasMore }
     } else {
       data = res?.data?.list || res?.data || res?.list || res || [];
     }
     results.value = Array.isArray(data) ? data : [];
+    // v1.5b: paginasi hasil cari (GoodShort / DramaBox / ShortMax).
+    searchPage.value = 1;
+    if (activeTab.value === 'drama' && activeSource.value === 'dramabox') searchHasMore.value = !!(res && res.hasMore);
+    else if (activeTab.value === 'drama' && (activeSource.value === 'goodshort' || activeSource.value === 'shortmax')) searchHasMore.value = results.value.length >= 20;
+    else searchHasMore.value = false;
     console.log('Search results:', results.value);
   } catch (e) {
     error.value = 'Gagal mencari. Silakan coba lagi.';
     console.error(e);
   } finally {
     loading.value = false;
+  }
+};
+
+// v1.5b: halaman berikut hasil cari (tanpa mengulang halaman 1).
+const loadMoreSearch = async () => {
+  if (loadingMore.value || !searchHasMore.value || !query.value.trim()) return;
+  loadingMore.value = true;
+  searchPage.value++;
+  try {
+    let res = [];
+    if (activeTab.value === 'drama' && activeSource.value === 'goodshort') res = await goodshort.search(query.value, searchPage.value);
+    else if (activeTab.value === 'drama' && activeSource.value === 'dramabox') {
+      const r = await dramabox.search(query.value, searchPage.value);
+      res = r.items; searchHasMore.value = r.hasMore;
+    }
+    else if (activeTab.value === 'drama' && activeSource.value === 'shortmax') res = await shortmaxWeb.search(query.value, searchPage.value);
+    else { searchHasMore.value = false; return; }
+    const list = Array.isArray(res) ? res : [];
+    const seen = new Set(results.value.map(getItemId));
+    for (const it of list) if (!seen.has(getItemId(it))) results.value.push(it);
+    if (!list.length) searchHasMore.value = false;
+    if (activeSource.value === 'goodshort' || activeSource.value === 'shortmax') searchHasMore.value = list.length >= 20;
+  } catch (e) {
+    searchPage.value--;
+    console.error(e);
+  } finally {
+    loadingMore.value = false;
   }
 };
 
@@ -297,7 +341,16 @@ onMounted(() => {
   padding: var(--space-xl);
   color: var(--text-secondary);
 }
+
+.load-more { padding: var(--space-lg) 0; text-align: center; }
+.load-more-btn {
+  padding: var(--space-sm) var(--space-lg);
+  background: var(--bg-card); border-radius: 999px;
+  color: var(--text-primary); font-size: var(--font-size-sm); font-weight: 500;
+}
+.load-more-btn:disabled { opacity: 0.5; }
 </style>
+
 
 
 
