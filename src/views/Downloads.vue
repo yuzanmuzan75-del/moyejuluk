@@ -11,9 +11,7 @@
     <div v-if="!selectedKey">
       <div v-if="groups.length === 0" class="dl-empty">
         <p>Belum ada unduhan.</p>
-        <p class="hint">Buka episode gratis di Drama (GoodShort, DramaBox,
-          FlickReels, ReelShort, FreeReels), lalu ketuk "⬇ Unduh episode ini".
-          NunoDrama/ShortMax tidak bisa diunduh karena videonya terproteksi.</p>
+        <p class="hint">Buka episode di Drama (DramaFren), lalu ketuk "⬇ Unduh episode ini".</p>
       </div>
       <div v-else class="title-grid">
         <article
@@ -99,8 +97,7 @@ let hlsInstance = null;
 let hlsLoadPromise = null;
 
 const sourceLabel = (s) => ({
-  dramabox: 'DramaBox', goodshort: 'GoodShort', flickreels: 'FlickReels',
-  reelshort: 'ReelShort', freereels: 'FreeReels',
+  dramafren: 'DramaFren',
 }[s] || s);
 
 const reload = () => { groups.value = groupDownloads(); };
@@ -233,3 +230,4 @@ onUnmounted(() => { destroyHls(); });
 .offline-video { flex: 1; width: 100%; background: #000; }
 .play-error { color: #ff8a80; text-align: center; padding: 8px 16px; font-size: 13px; }
 </style>
+
