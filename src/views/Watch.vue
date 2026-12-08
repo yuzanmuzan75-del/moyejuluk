@@ -11,7 +11,15 @@
     </header>
 
     <!-- Video Player -->
-    <div class="player-container">
+    <!-- v1.5: geser vertikal di area video = ganti episode (↑ berikutnya,
+         ↓ sebelumnya, seperti aplikasi drama pendek). Hanya aktif di area
+         video; touch-action pan-x supaya swipe vertikal tidak di-scroll
+         halaman. Tombol Sebelumnya/Berikutnya di bawah sebagai cadangan. -->
+    <div
+      class="player-container"
+      @touchstart.passive="onTouchStart"
+      @touchend.passive="onTouchEnd"
+    >
       <Loading v-if="loading" />
       <ErrorState v-else-if="error" :message="error" @retry="loadVideo" />
       
@@ -47,6 +55,9 @@
         <p>Video tidak tersedia</p>
         <p class="hint">Pastikan episode sudah tersedia</p>
       </div>
+
+      <!-- v1.5: toast saat swipe mentok / pindah episode -->
+      <div v-if="swipeToast" class="swipe-toast">{{ swipeToast }}</div>
     </div>
 
     <!-- Video Info -->
@@ -63,6 +74,12 @@
           </svg>
           {{ autoplayEnabled ? 'Auto ON' : 'Auto OFF' }}
         </button>
+      </div>
+      <!-- v1.5: navigasi episode tanpa kembali ke daftar -->
+      <div class="swipe-nav-row" v-if="chapters.length > 1">
+        <button class="swipe-nav-btn" :disabled="!hasPrevChapter" @click="goEpisode(-1)">‹ Sebelumnya</button>
+        <span class="swipe-hint">Geser ↑ ep berikut • ↓ ep sebelum</span>
+        <button class="swipe-nav-btn" :disabled="!hasNextChapter" @click="goEpisode(1)">Berikutnya ›</button>
       </div>
     </div>
 
@@ -164,6 +181,57 @@ const loadSubtitle = async (url) => {
 
 const toggleAutoplay = () => {
   autoplayEnabled.value = !autoplayEnabled.value;
+};
+
+// v1.5: ganti episode dengan swipe vertikal di area video.
+// Konvensi aplikasi drama pendek: geser ke ATAS = episode berikutnya,
+// geser ke BAWAH = episode sebelumnya. Ambang 60px dan harus dominan
+// vertikal (|dy| > 1.5 * |dx|) supaya tidak bentrok dengan geser
+// horizontal (mis. seek bar) atau scroll halaman.
+const touchStartX = ref(0);
+const touchStartY = ref(0);
+const swipeToast = ref('');
+let swipeToastTimer = null;
+const showSwipeToast = (msg) => {
+  swipeToast.value = msg;
+  if (swipeToastTimer) clearTimeout(swipeToastTimer);
+  swipeToastTimer = setTimeout(() => { swipeToast.value = ''; }, 1800);
+};
+// Posisi episode saat ini di dalam array chapters (chapterIndex tidak
+// selalu sama dengan indeks array di semua sumber).
+const chapterPos = () => {
+  const pos = chapters.value.findIndex((ch, i) => (ch.chapterIndex ?? i) === currentChapterIndex.value);
+  return pos >= 0 ? pos : currentChapterIndex.value;
+};
+const hasPrevChapter = computed(() => chapterPos() > 0);
+const hasNextChapter = computed(() => chapterPos() >= 0 && chapterPos() < chapters.value.length - 1);
+const goEpisode = (dir) => {
+  if (!chapters.value.length) return;
+  const target = chapters.value[chapterPos() + dir];
+  if (!target) {
+    showSwipeToast(dir > 0 ? 'Sudah episode terakhir' : 'Sudah episode pertama');
+    return;
+  }
+  const targetIdx = chapters.value.indexOf(target);
+  showSwipeToast(dir > 0 ? `Episode ${(target.chapterIndex ?? targetIdx) + 1}` : `Episode ${(target.chapterIndex ?? targetIdx) + 1}`);
+  selectChapter(target, targetIdx);
+};
+const onTouchStart = (e) => {
+  if (!videoUrl.value) return;
+  const t = e.changedTouches?.[0];
+  if (!t) return;
+  touchStartX.value = t.clientX;
+  touchStartY.value = t.clientY;
+};
+const onTouchEnd = (e) => {
+  if (!videoUrl.value) return;
+  const t = e.changedTouches?.[0];
+  if (!t) return;
+  const dx = t.clientX - touchStartX.value;
+  const dy = t.clientY - touchStartY.value;
+  if (Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+  if (dy < 0) goEpisode(1); // geser ke atas = episode berikutnya
+  else goEpisode(-1); // geser ke bawah = episode sebelumnya
 };
 
 const onVideoEnded = () => {
@@ -496,6 +564,55 @@ watch(() => route.params.episode, (newEp) => {
   display: flex;
   align-items: center;
   justify-content: center;
+  position: relative;
+  /* v1.5: swipe vertikal di area video ditangani JS (ganti episode);
+     browser hanya menangani geser horizontal. */
+  touch-action: pan-x;
+}
+
+/* v1.5: toast kecil di atas video saat pindah/mentok episode */
+.swipe-toast {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(0, 0, 0, 0.75);
+  color: white;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 5;
+}
+
+.swipe-nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  margin-top: var(--space-md);
+}
+
+.swipe-nav-btn {
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-card);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.swipe-nav-btn:disabled {
+  opacity: 0.4;
+}
+
+.swipe-hint {
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  text-align: center;
 }
 
 .video-player {
@@ -660,5 +777,6 @@ watch(() => route.params.episode, (newEp) => {
   cursor: pointer;
 }
 </style>
+
 
 
