@@ -21,7 +21,11 @@
 import { CapacitorHttp, Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 
-export const DOWNLOADABLE_SOURCES = ['dramafren'];
+// v2.5: TIDAK ADA sumber drama yang bisa diunduh — NunoDrama
+// (satu-satunya sumber drama) segmennya terenkripsi, unduhannya
+// tidak akan bisa diputar (keputusan yang sama seperti v2.2).
+// Unduhan lama yang sudah tersimpan tetap bisa diputar offline.
+export const DOWNLOADABLE_SOURCES = [];
 export const DOWNLOAD_DIR = 'Moyejuluk';
 const META_KEY = 'moyejuluk_downloads_v1';
 const UA = 'Mozilla/5.0 (Linux; Android 11; SM-A505F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
