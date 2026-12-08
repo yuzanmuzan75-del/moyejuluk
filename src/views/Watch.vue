@@ -49,6 +49,20 @@
           </button>
         </div>
 
+        <!-- v2.5: NunoDrama — video diputar di pemutar resmi situs
+             dalam aplikasi (WebView layar penuh), BUKAN <video> native:
+             segmen terenkripsi, hls.js gagal fragParsingError (v2.0).
+             Panel ini yang tampil; ketuk tombol untuk membuka pemutar
+             (juga dibuka otomatis saat halaman dimuat). -->
+        <div v-else-if="source === 'nunodrama'" class="nuno-panel">
+          <div class="nuno-play-icon">▶</div>
+          <h3>Pemutar NunoDrama</h3>
+          <p>Video diputar di pemutar resmi NunoDrama dalam aplikasi — full episode, gratis, sub/dub Indonesia.</p>
+          <button class="nuno-open-btn" @click="openNunoPlayer">▶ Putar di NunoDrama</button>
+          <button class="nuno-browser-btn" @click="openNunoBrowser">Buka di Browser</button>
+          <p class="hint">Geser ↑ episode berikut • ↓ episode sebelum (di pemutar)</p>
+        </div>
+
         <video
           v-else-if="videoUrl"
           ref="videoRef"
@@ -91,7 +105,9 @@
           </button>
         </div>
         <!-- v1.5: navigasi episode tanpa kembali ke daftar -->
-        <!-- v2.4: unduh episode — DramaFren MP4 standar, semua episode gratis. -->
+        <!-- v2.5: unduh episode — NunoDrama TIDAK bisa diunduh (segmen
+             terenkripsi); DOWNLOADABLE_SOURCES kosong, jadi baris ini
+             tidak pernah tampil untuk drama. -->
         <div class="dl-row" v-if="canDownload || dlState.active || dlDone">
           <button v-if="!dlState.active && !dlDone" class="dl-btn" @click.stop="startDownload">⬇ Unduh episode ini</button>
           <button v-if="!dlState.active && dlDone" class="dl-btn dl-done" @click.stop="$router.push('/downloads')">✓ Tersimpan di Unduhan</button>
@@ -138,11 +154,15 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, inject, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { dramafren } from '../api';
+import { nunodrama, nunoWatchUrl, nunoUrlTemplate, saveContinueWatching } from '../api';
 import Loading from '../components/Loading.vue';
 import ErrorState from '../components/ErrorState.vue';
 import { useSubscription } from '../composables/useSubscription';
 import { DOWNLOADABLE_SOURCES, downloadEpisode, findDownload, formatSize } from '../downloads';
+import { Browser } from '@capacitor/browser';
+import { registerPlugin } from '@capacitor/core';
+// v2.5: plugin lokal pemutar WebView dalam aplikasi (NunoDrama, v2.3).
+const InAppWebView = registerPlugin('InAppWebView');
 
 const route = useRoute();
 const router = useRouter();
@@ -159,7 +179,10 @@ const showPaywall = () => {
 
 const source = computed(() => route.params.source);
 const id = computed(() => route.params.id);
-const episodeParam = ref(route.params.episode || '0'); // 0-based for DramaBox
+// v2.5: platform NunoDrama dari query (?p=05, default ShortMax).
+const platform = computed(() => route.query.p || '05');
+const episodeParam = ref(route.params.episode || '0'); // 0-based
+const nunoReady = ref(false); // v2.5: pemutar Nuno sudah dibuka/siap
 
 const videoRef = ref(null);
 const videoUrl = ref('');
@@ -230,7 +253,7 @@ const armUiAutoHide = () => {
   clearUiHideTimer();
   // Jangan sembunyikan otomatis saat: sheet episode terbuka, masih
   // memuat, ada error/terkunci, atau belum ada video.
-  if (sheetOpen.value || loading.value || error.value || isLocked.value || !videoUrl.value) return;
+  if (sheetOpen.value || loading.value || error.value || isLocked.value || !(videoUrl.value || nunoReady.value)) return;
   uiHideTimer = setTimeout(() => { hideUi(); }, UI_AUTO_HIDE_MS);
 };
 const toggleUi = () => { if (uiHidden.value) showUi(); else hideUi(); };
@@ -313,7 +336,9 @@ const switchToChapterIndex = async (targetChapterIndex, dir) => {
     currentChapterIndex.value = targetChapterIndex;
     currentEpisode.value = String(targetChapterIndex + 1);
     trialCounted.value = false;
-    router.replace(`/watch/${source.value}/${id.value}/${targetChapterIndex}`);
+    router.replace(source.value === 'nunodrama'
+      ? `/watch/${source.value}/${id.value}/${targetChapterIndex}?p=${platform.value}`
+      : `/watch/${source.value}/${id.value}/${targetChapterIndex}`);
     showSwipeToast(`Episode ${targetChapterIndex + 1}`);
     await loadVideo({ silent: true });
     feedTransition.value = 'none';
@@ -407,6 +432,42 @@ const onVideoError = () => {
   error.value = 'Gagal memuat video. Format tidak didukung.';
 };
 
+// v2.5: putar di pemutar resmi NunoDrama DI DALAM aplikasi — WebView
+// layar penuh (NunoPlayerActivity via plugin lokal InAppWebView), bukan
+// Chrome Custom Tab, bukan iframe (CSP frame-ancestors situs memblokir
+// framing dari origin aplikasi). Slide tetap ada di activity itu
+// (geser atas/bawah pindah episode). Kalau plugin gagal, fallback ke
+// Browser.open (v2.2), lalu window.open. Semua episode yang terdaftar
+// di situs gratis di pemutar resminya — tidak ada epLocked di sini
+// (kunci ShortMax API tidak berlaku untuk pemutar resmi situs).
+const openNunoPlayer = async () => {
+  const epNumber = Number(episodeParam.value || 0) + 1; // 1-based
+  const url = nunoWatchUrl(platform.value, id.value, epNumber);
+  // v2.5: simpan ke "Lanjutkan Menonton".
+  saveContinueWatching({ platform: platform.value, id: String(id.value || ''), title: title.value || '', cover: cover.value || '', episode: epNumber, total: Number(totalEpisodes.value || 0) });
+  try {
+    await InAppWebView.open({
+      url,
+      id: String(id.value || ''),
+      episode: epNumber,
+      total: Number(totalEpisodes.value || 0),
+      title: title.value || '',
+      urlTemplate: nunoUrlTemplate(platform.value),
+      platform: platform.value,
+    });
+    nunoReady.value = true;
+    return;
+  } catch (e) { /* lanjut ke fallback */ }
+  try { await Browser.open({ url }); }
+  catch { window.open(url, '_blank'); }
+};
+const openNunoBrowser = async () => {
+  const epNumber = Number(episodeParam.value || 0) + 1;
+  const url = nunoWatchUrl(platform.value, id.value, epNumber);
+  try { await Browser.open({ url }); }
+  catch { window.open(url, '_blank'); }
+};
+
 // v2.4: unduh episode — DramaFren MP4 standar, semua episode gratis.
 // videoUrl.value adalah URL yang baru saja berhasil di-resolve untuk
 // pemutaran (tanda tangan masih segar).
@@ -450,33 +511,31 @@ let cachedTitle = null; // { key, title, chapters, total, extra }
 const urlCache = new Map(); // epIndex -> { url }
 
 const loadTitleData = async () => {
-  const key = source.value + ':' + id.value;
+  // v2.5: cache key MEMAKAI platform — id yang sama di platform berbeda
+  // adalah judul yang berbeda (mis. id 11 ada di ShortMax & FreeReels).
+  const key = source.value + ':' + (source.value === 'nunodrama' ? platform.value + ':' : '') + id.value;
   if (cachedTitle && cachedTitle.key === key) return cachedTitle;
   const td = { key, title: '', cover: '', chapters: [], total: 0, extra: {} };
-  // v2.4: SATU-SATUNYA sumber drama = DramaFren. Detail + playlist dari
-  // situsnya langsung (tanpa login/key); semua episode full & gratis.
-  if (source.value !== 'dramafren') throw new Error('Sumber tidak didukung');
-  const det = await dramafren.detail(id.value);
+  // v2.5: SATU-SATUNYA sumber drama = NunoDrama. Detail dari situs
+  // (sub/dub Indonesia); semua episode yang terdaftar gratis di
+  // pemutar resmi situs.
+  if (source.value !== 'nunodrama') throw new Error('Sumber tidak didukung');
+  const det = await nunodrama.detail(platform.value, id.value);
   td.title = det.title || '';
   td.cover = det.cover || '';
-  td.total = det.totalEpisodes || (det.playlist || []).length;
-  td.chapters = (det.playlist || []).map((e, i) => ({ chapterIndex: i, chapterId: e.id, title: e.name || `Episode ${i + 1}` }));
-  td.extra.playlist = det.playlist || [];
+  td.total = det.chapterCount || (det.episodes || []).length;
+  td.chapters = (det.episodes || []).map((e, i) => ({ chapterIndex: e.chapterIndex ?? i, chapterId: e.chapterId || e.id, title: e.title || `Episode ${i + 1}` }));
   cachedTitle = td;
   return td;
 };
 
 // URL video satu episode (dipakai episode sekarang + preload berikut).
-// v2.4: DramaFren — MP4 standar langsung dari playlist (720p default),
-// diputar <video> native, tanpa hls.js, tanpa loader khusus.
+// v2.5: NunoDrama TIDAK punya URL video langsung — pemutaran lewat
+// pemutar resmi situs (openNunoPlayer). resolveVideoUrl mengembalikan
+// penanda nuno supaya loadVideo tahu jalur yang dipakai.
 const resolveVideoUrl = async (epIndex, td) => {
-  const epNumber = epIndex + 1;
-  if (source.value !== 'dramafren') return { url: '', useHls: false, error: 'Sumber tidak didukung' };
-  const ep = (td.extra.playlist || [])[epIndex];
-  if (!ep) return { url: '', useHls: false, error: 'Episode tidak ditemukan' };
-  const url = dramafren.streamUrl(ep);
-  if (!url) return { url: '', useHls: false, error: `Episode ${epNumber} tidak punya URL video.` };
-  return { url, useHls: false };
+  if (source.value === 'nunodrama') return { url: '', useHls: false, nuno: true };
+  return { url: '', useHls: false, error: 'Sumber tidak didukung' };
 };
 
 // Resolve URL episode di latar belakang (tidak throw) supaya swipe
@@ -485,6 +544,8 @@ const resolveVideoUrl = async (epIndex, td) => {
 const preloadEpisode = (epIndex) => {
   if (!cachedTitle || urlCache.has(epIndex)) return;
   if (epIndex < 0 || epIndex >= (cachedTitle.total || 0)) return;
+  // v2.5: NunoDrama tidak punya URL untuk di-preload (pemutar resmi).
+  if (cachedTitle.key.startsWith('nunodrama:')) return;
   resolveVideoUrl(epIndex, cachedTitle)
     .then((r) => { if (r && r.url && !r.error) urlCache.set(epIndex, r); })
     .catch(() => { /* preload gagal diam-diam; ganti episode tetap fetch ulang */ });
@@ -519,6 +580,19 @@ const loadVideo = async ({ silent = false } = {}) => {
     chapters.value = td.chapters;
     totalEpisodes.value = td.total;
 
+    // v2.5: NunoDrama — langsung buka pemutar resmi situs di WebView
+    // dalam aplikasi (openNunoPlayer). Tidak ada <video> native di sini:
+    // segmen terenkripsi, hls.js sudah terbukti gagal (fragParsingError).
+    if (source.value === 'nunodrama') {
+      nunoReady.value = true;
+      await openNunoPlayer();
+      resolveFirstFrame();
+      if (source.value !== 'anime' && !isSubscribed.value && !trialCounted.value) {
+        await incrementDramaTrial();
+        trialCounted.value = true;
+      }
+      return;
+    }
     let resolved = urlCache.get(epIndex);
     if (!resolved) resolved = await resolveVideoUrl(epIndex, td);
     if (resolved.error) {
@@ -969,6 +1043,60 @@ watch(() => route.params.episode, (newEp) => {
   background: linear-gradient(135deg, var(--accent), #ff9966);
   color: white;
   font-weight: 600;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+/* v2.5: panel pemutar NunoDrama (pengganti <video> untuk sumber ini). */
+.nuno-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: var(--space-xl);
+  color: var(--text-primary);
+  gap: var(--space-sm);
+}
+.nuno-play-icon {
+  width: 80px;
+  height: 80px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 107, 53, 0.12);
+  border-radius: 50%;
+  color: var(--accent);
+  font-size: 32px;
+  margin-bottom: var(--space-sm);
+}
+.nuno-panel h3 {
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+}
+.nuno-panel p {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  max-width: 300px;
+  line-height: 1.5;
+}
+.nuno-panel .hint { font-size: var(--font-size-xs); }
+.nuno-open-btn {
+  padding: var(--space-md) var(--space-xl);
+  background: var(--accent);
+  color: white;
+  font-weight: 600;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  margin-top: var(--space-sm);
+}
+.nuno-browser-btn {
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-weight: 500;
   border: none;
   border-radius: var(--radius-md);
   cursor: pointer;
